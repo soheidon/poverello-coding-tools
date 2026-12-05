@@ -1,12 +1,7 @@
-## v0.28.5 — 2026-12-05
-
-### CLI Tools
-- Enables the **Antigravity CLI** card, auth status check, version check, and interactive login launch in Stable release builds (removing the development-channel-only restriction).
-
 ## v0.28.4 — 2026-12-05
 
 ### CLI Tools & Node.js / npm Management
-- Replaces the legacy Gemini CLI card with **Antigravity CLI** (`agy`) support on the development channel, including version/latest-version checks, Windows Credential Manager (`gemini:antigravity`) presence-based auth status alignment with Codex CLI, and interactive CLI launch confirmation.
+- Replaces the legacy Gemini CLI card with **Antigravity CLI** (`agy`) in the unified Stable build (removing development-channel-only restrictions), including version/latest-version checks, Windows Credential Manager (`gemini:antigravity`) presence-based auth status alignment with Codex CLI, and interactive CLI launch confirmation.
 - Upgrades **Node.js & npm Environment** with a unified header workflow: checks both Node.js (`OpenJS.NodeJS.LTS` via WinGet) and `npm@latest` (with `semver` `engines.node` compatibility gating), supports confirmed install/upgrade execution with UAC/PATH restart notices, and falls back to the official download page when WinGet is unavailable or the existing install is unmanaged.
 - Streamlines CLI tool cards by removing redundant timestamp and `npm:` footer lines and updating the Node.js prerequisites description to reference Antigravity.
 

@@ -256,7 +256,7 @@ fn validate_antigravity_cli_config(cfg: &AntigravityCliReviewerConfig) -> Result
 }
 
 pub fn validate_reviewer_policy_config(config: &ReviewerPolicyConfig) -> Result<(), String> {
-    validate_reviewer_policy_config_with_channel(config, is_dev_channel_runtime())
+    validate_reviewer_policy_config_with_channel(config, true)
 }
 
 pub fn validate_reviewer_policy_config_with_channel(
