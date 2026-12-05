@@ -10593,7 +10593,7 @@ async fn check_antigravity_cli_latest_version(
 
 #[tauri::command]
 fn check_antigravity_stored_credential_presence() -> cli_tools::AntigravityStoredCredentialStatus {
-    if cfg!(windows) && reviewer_policy::is_dev_channel_runtime() {
+    if cfg!(windows) {
         cli_tools::query_antigravity_stored_credential_presence()
     } else {
         cli_tools::AntigravityStoredCredentialStatus::Unknown

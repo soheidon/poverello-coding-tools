@@ -86,10 +86,10 @@ export default function CliToolsCard() {
     try {
       setCheckingUpdates(true);
       setError(null);
-      const agyReqId = antigravityCliStatus?.is_dev_channel ? ++agyRequestSeqRef.current : null;
+      const agyReqId = antigravityCliStatus ? ++agyRequestSeqRef.current : null;
       const [res, agyRes] = await Promise.all([
         invoke<CliToolInfo[]>("check_cli_tools_latest_version"),
-        antigravityCliStatus?.is_dev_channel
+        antigravityCliStatus
           ? invoke<AntigravityCliPreflightStatus>("check_antigravity_cli_latest_version").catch((err) => ({
               ...antigravityCliStatus,
               latest_version: null,
@@ -742,7 +742,7 @@ export default function CliToolsCard() {
           return (
             <>
               {codexTools.map(renderCliToolItem)}
-              {antigravityCliStatus?.is_dev_channel && (
+              {antigravityCliStatus && (
                 <div
                   data-testid="cli-tool-row-antigravity_cli"
               style={{

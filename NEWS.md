@@ -1,3 +1,8 @@
+## v0.28.5 — 2026-12-05
+
+### CLI Tools
+- Enables the **Antigravity CLI** card, auth status check, version check, and interactive login launch in Stable release builds (removing the development-channel-only restriction).
+
 ## v0.28.4 — 2026-12-05
 
 ### CLI Tools & Node.js / npm Management

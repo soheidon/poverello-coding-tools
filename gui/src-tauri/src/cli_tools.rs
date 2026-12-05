@@ -2893,7 +2893,7 @@ pub fn launch_cli_auth_with_resource_dir(
         "codex" => ("codex", vec!["login"]),
         "dsh" | "deepseek" => ("dsh", vec!["web"]),
         "antigravity_cli" => {
-            let is_dev = crate::reviewer_policy::is_dev_channel_runtime();
+            let is_dev = true;
             let exe_path = default_antigravity_cli_exe_path();
             return launch_antigravity_cli_auth_with_channel(exe_path.as_deref(), is_dev, None);
         }
@@ -6159,7 +6159,7 @@ where
 }
 
 pub async fn check_antigravity_cli_latest_version() -> AntigravityCliPreflightStatus {
-    let is_dev = crate::reviewer_policy::is_dev_channel_runtime();
+    let is_dev = true;
     let exe_path = default_antigravity_cli_exe_path();
     let home = std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
@@ -6210,7 +6210,7 @@ pub async fn check_antigravity_cli_latest_version() -> AntigravityCliPreflightSt
 }
 
 pub async fn get_antigravity_cli_status(refresh: Option<bool>) -> AntigravityCliPreflightStatus {
-    let is_dev = crate::reviewer_policy::is_dev_channel_runtime();
+    let is_dev = true;
     let exe_path = default_antigravity_cli_exe_path();
     let home = std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))

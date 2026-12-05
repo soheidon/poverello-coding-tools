@@ -1505,7 +1505,7 @@ describe("CliToolsCard Component", () => {
     }
   );
 
-  it("retains Codex CLI -> DeepSeek Harness order with no Antigravity CLI card on non-dev channel", async () => {
+  it("renders Codex CLI -> Antigravity CLI -> DeepSeek Harness order even when is_dev_channel is false", async () => {
     mockInvoke.mockImplementation(async (command: string) => {
       if (command === "get_cli_tools_status") return dummyCliTools;
       if (command === "get_cli_auth_status") return [];
@@ -1519,7 +1519,7 @@ describe("CliToolsCard Component", () => {
           auth_status: "unknown",
           auth_check_supported: false,
           can_launch_login: false,
-          reasons: ["dev only"],
+          reasons: ["agy.exe not found"],
           profile_retention_notice: "",
         };
       }
@@ -1533,9 +1533,10 @@ describe("CliToolsCard Component", () => {
     );
 
     const codexEl = await screen.findByTestId("cli-tool-item-codex");
+    const agyEl = await screen.findByTestId("cli-tool-row-antigravity_cli");
     const dshEl = await screen.findByTestId("cli-tool-item-dsh");
 
-    expect(screen.queryByTestId("cli-tool-row-antigravity_cli")).not.toBeInTheDocument();
-    expect(codexEl.compareDocumentPosition(dshEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(codexEl.compareDocumentPosition(agyEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(agyEl.compareDocumentPosition(dshEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });
