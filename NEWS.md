@@ -1,12 +1,15 @@
 ## v0.28.4 — 2026-12-05
 
-### CLI Tools & Node.js / npm Management
-- Replaces the legacy Gemini CLI card with **Antigravity CLI** (`agy`) in the unified Stable build (removing development-channel-only restrictions), including version/latest-version checks, Windows Credential Manager (`gemini:antigravity`) presence-based auth status alignment with Codex CLI, and interactive CLI launch confirmation.
-- Upgrades **Node.js & npm Environment** with a unified header workflow: checks both Node.js (`OpenJS.NodeJS.LTS` via WinGet) and `npm@latest` (with `semver` `engines.node` compatibility gating), supports confirmed install/upgrade execution with UAC/PATH restart notices, and falls back to the official download page when WinGet is unavailable or the existing install is unmanaged.
+### Antigravity CLI Support
+- Adds **Antigravity CLI** (`agy`) management to the unified Stable release (replacing the legacy Gemini CLI card and removing development-channel-only restrictions).
+- Displays installed version, checks for latest updates, verifies Windows Credential Manager (`gemini:antigravity`) credential presence with Codex-aligned 3-state auth badges (`Authenticated` / `Not authenticated` / `Unknown`), and launches interactive CLI login/re-auth after confirmation.
+- Updates **Antigravity Autocode** and **Codex Autocode** plan lifecycle, CAS transactions, checkpoint resumption, reviewer policy validation, `pov-direct` management, and `wt-agent-hooks` global hook diagnostics.
+
+### Node.js & npm Environment Management
+- Unifies **Node.js & npm Environment** updates into a single header workflow: checks both Node.js (`OpenJS.NodeJS.LTS` via WinGet) and `npm@latest` (with `semver` `engines.node` compatibility gating), supports confirmed install and upgrade execution with UAC/PATH restart notices, and falls back to the official download page when WinGet is unavailable or an existing install is unmanaged.
 - Streamlines CLI tool cards by removing redundant timestamp and `npm:` footer lines and updating the Node.js prerequisites description to reference Antigravity.
 
-### Autocode, Plan Lifecycle & Diagnostics
-- Expands file-based plan lifecycle, CAS transaction, checkpoint resumption, and reviewer policy handling across Codex and Antigravity surfaces, including `pov-direct` and `wt-agent-hooks` global hook diagnostics.
+### Diagnostics & Localization
 - Adds WebView2 startup diagnostics and updates the model catalog, pricing, and 8-language localization bundles.
 
 ## v0.28.3 — 2026-11-24
