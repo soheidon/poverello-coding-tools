@@ -1,16 +1,28 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "../i18n";
-import type { CliToolInfo, CliAuthInfo } from "../types";
+import type {
+  CliToolInfo,
+  CliAuthInfo,
+  DshApiConnectionTestResult,
+  AntigravityCliPreflightStatus,
+} from "../types";
 
 export default function CliToolsCard() {
   const { t } = useTranslation();
 
   const [tools, setTools] = useState<CliToolInfo[]>([]);
   const [authStatus, setAuthStatus] = useState<CliAuthInfo[]>([]);
+  const [antigravityCliStatus, setAntigravityCliStatus] = useState<AntigravityCliPreflightStatus | null>(null);
   const [loading, setLoading] = useState(false);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [recheckingAuth, setRecheckingAuth] = useState(false);
+  const [recheckingAgyAuth, setRecheckingAgyAuth] = useState(false);
+  const agyRequestSeqRef = useRef(0);
+  const agyMinGenRef = useRef(0);
+  const agyMinStatusGenRef = useRef(0);
+  const [testingDshApi, setTestingDshApi] = useState(false);
+  const [dshApiTestResult, setDshApiTestResult] = useState<DshApiConnectionTestResult | null>(null);
   const [actionLoadingTool, setActionLoadingTool] = useState<string | null>(null);
   const [launchingAuth, setLaunchingAuth] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -33,14 +45,18 @@ export default function CliToolsCard() {
     display_name: string;
   } | null>(null);
 
-  const fetchTools = useCallback(async () => {
+  const fetchTools = useCallback(async (preserveError = false) => {
     try {
       setLoading(true);
-      setError(null);
+      if (!preserveError) {
+        setError(null);
+      }
       const res = await invoke<CliToolInfo[]>("get_cli_tools_status");
       setTools(res ?? []);
     } catch (e: unknown) {
-      setError(String(e));
+      if (!preserveError) {
+        setError(String(e));
+      }
     } finally {
       setLoading(false);
     }
@@ -50,18 +66,56 @@ export default function CliToolsCard() {
     } catch {
       // ignore
     }
+    const agyReqId = ++agyRequestSeqRef.current;
+    try {
+      const agy = await invoke<AntigravityCliPreflightStatus>("get_antigravity_cli_status", { refresh: false });
+      const agyStatusGen = agy?.status_generation ?? agy?.auth_generation ?? 0;
+      if (
+        agyReqId === agyRequestSeqRef.current &&
+        (agy?.auth_generation ?? 0) >= agyMinGenRef.current &&
+        agyStatusGen >= agyMinStatusGenRef.current
+      ) {
+        setAntigravityCliStatus(agy ?? null);
+      }
+    } catch {
+      // ignore
+    }
   }, []);
 
   const handleCheckUpdates = async () => {
     try {
       setCheckingUpdates(true);
       setError(null);
-      const res = await invoke<CliToolInfo[]>("check_cli_tools_latest_version");
+      const agyReqId = antigravityCliStatus?.is_dev_channel ? ++agyRequestSeqRef.current : null;
+      const [res, agyRes] = await Promise.all([
+        invoke<CliToolInfo[]>("check_cli_tools_latest_version"),
+        antigravityCliStatus?.is_dev_channel
+          ? invoke<AntigravityCliPreflightStatus>("check_antigravity_cli_latest_version").catch((err) => ({
+              ...antigravityCliStatus,
+              latest_version: null,
+              update_available: false,
+              latest_check_error: String(err),
+            }))
+          : Promise.resolve(null),
+      ]);
       setTools(res ?? []);
-      const failedChecks = (res ?? []).filter((t) => t.latest_check_error);
-      if (failedChecks.length > 0) {
+      if (agyRes && agyReqId !== null) {
+        const agyStatusGen = agyRes.status_generation ?? agyRes.auth_generation ?? 0;
+        if (
+          agyReqId === agyRequestSeqRef.current &&
+          (agyRes.auth_generation ?? 0) >= agyMinGenRef.current &&
+          agyStatusGen >= agyMinStatusGenRef.current
+        ) {
+          setAntigravityCliStatus(agyRes);
+        }
+      }
+      const failedNames = (res ?? []).filter((t) => t.latest_check_error).map((t) => t.display_name);
+      if (agyRes?.latest_check_error) {
+        failedNames.push("Antigravity CLI");
+      }
+      if (failedNames.length > 0) {
         setError(
-          `${failedChecks.map((t) => t.display_name).join(", ")}: ${t("cliTools.latestCheckFailed") || "最新版の確認に失敗しました"}`
+          `${failedNames.join(", ")}: ${t("cliTools.latestCheckFailed") || "最新版の確認に失敗しました"}`
         );
       } else {
         setSuccessMessage(t("antigravity.cliToolsCheckedSuccess") || "Latest versions checked successfully");
@@ -84,6 +138,7 @@ export default function CliToolsCard() {
       setTimeout(() => setSuccessMessage(null), 3500);
     } catch (e: unknown) {
       setError(String(e));
+      await fetchTools(true);
     } finally {
       setActionLoadingTool(null);
     }
@@ -100,6 +155,42 @@ export default function CliToolsCard() {
       setError(String(e));
     } finally {
       setRecheckingAuth(false);
+    }
+  };
+
+  const handleRecheckAntigravityAuth = async () => {
+    if (recheckingAgyAuth) return;
+    const reqId = ++agyRequestSeqRef.current;
+    try {
+      setRecheckingAgyAuth(true);
+      setError(null);
+      const agy = await invoke<AntigravityCliPreflightStatus>("get_antigravity_cli_status", { refresh: true });
+      const agyStatusGen = agy?.status_generation ?? agy?.auth_generation ?? 0;
+      if (
+        reqId === agyRequestSeqRef.current &&
+        (agy?.auth_generation ?? 0) >= agyMinGenRef.current &&
+        agyStatusGen >= agyMinStatusGenRef.current
+      ) {
+        setAntigravityCliStatus(agy ?? null);
+      }
+    } catch (e: unknown) {
+      setError(String(e));
+    } finally {
+      setRecheckingAgyAuth(false);
+    }
+  };
+
+  const handleTestDshApiConnection = async () => {
+    if (testingDshApi) return;
+    try {
+      setTestingDshApi(true);
+      setError(null);
+      const res = await invoke<DshApiConnectionTestResult>("test_dsh_api_connection");
+      setDshApiTestResult(res);
+    } catch (e: unknown) {
+      setError(String(e));
+    } finally {
+      setTestingDshApi(false);
     }
   };
 
@@ -142,6 +233,7 @@ export default function CliToolsCard() {
       setTimeout(() => setSuccessMessage(null), 3500);
     } catch (e: unknown) {
       setError(String(e));
+      await fetchTools(true);
     } finally {
       setActionLoadingTool(null);
     }
@@ -154,6 +246,25 @@ export default function CliToolsCard() {
     try {
       setLaunchingAuth(name);
       setError(null);
+      if (name === "antigravity_cli") {
+        agyRequestSeqRef.current += 1;
+        agyMinGenRef.current = Math.max(agyMinGenRef.current, (antigravityCliStatus?.auth_generation ?? 0) + 1);
+        agyMinStatusGenRef.current = Math.max(
+          agyMinStatusGenRef.current,
+          (antigravityCliStatus?.status_generation ?? antigravityCliStatus?.auth_generation ?? 0) + 1
+        );
+        setAntigravityCliStatus((prev) =>
+          prev
+            ? {
+                ...prev,
+                auth_status: "unknown",
+                auth_checked_at: null,
+                auth_generation: agyMinGenRef.current,
+                status_generation: agyMinStatusGenRef.current,
+              }
+            : prev
+        );
+      }
       await invoke("launch_cli_auth", { toolName: name });
       setSuccessMessage(`${display_name} console opened`);
       setTimeout(() => setSuccessMessage(null), 3500);
@@ -202,7 +313,7 @@ export default function CliToolsCard() {
             type="button"
             className="btn"
             style={{ fontSize: 11, padding: "4px 10px" }}
-            onClick={fetchTools}
+            onClick={() => void fetchTools()}
             disabled={loading || checkingUpdates || actionLoadingTool !== null}
           >
             {t("antigravity.btnRefresh") || "Refresh"}
@@ -233,16 +344,17 @@ export default function CliToolsCard() {
 
       {/* Tool items list */}
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-        {(tools ?? []).map((tool) => {
-          const isBusy = actionLoadingTool === tool.name || launchingAuth === tool.name;
-          const isDisabled = isBusy || actionLoadingTool !== null || loading || checkingUpdates || !!tool.prerequisite_error || !!tool.outcome_unknown;
-          const auth = authStatus.find((a) => a.name === tool.name);
-          const toolStatus = tool.status ?? (tool.outcome_unknown ? "unknown" : tool.execution_error ? "execution_error" : tool.installed ? "installed" : "not_installed");
+        {(() => {
+          const renderCliToolItem = (tool: CliToolInfo) => {
+            const isBusy = actionLoadingTool === tool.name || launchingAuth === tool.name;
+            const isDisabled = isBusy || actionLoadingTool !== null || loading || checkingUpdates || !!tool.prerequisite_error || !!tool.outcome_unknown;
+            const auth = authStatus.find((a) => a.name === tool.name);
+            const toolStatus = tool.status ?? (tool.outcome_unknown ? "unknown" : tool.execution_error ? "execution_error" : tool.installed ? "installed" : "not_installed");
 
-          return (
-            <div
-              key={tool.name}
-              data-testid={`cli-tool-item-${tool.name}`}
+            return (
+              <div
+                key={tool.name}
+                data-testid={`cli-tool-item-${tool.name}`}
               style={{
                 background: "#fff",
                 border: "1px solid #e1e4e8",
@@ -260,22 +372,6 @@ export default function CliToolsCard() {
                   <span style={{ fontSize: 13, fontWeight: 700, color: "#1f2937" }}>
                     {tool.display_name}
                   </span>
-                  {tool.name === "gemini" && (
-                    <span
-                      style={{
-                        fontSize: 10,
-                        fontWeight: 500,
-                        background: "#f6f8fa",
-                        color: "#57606a",
-                        padding: "1px 6px",
-                        borderRadius: 4,
-                        border: "1px solid #d0d7de",
-                      }}
-                      data-testid="optional-tag-gemini"
-                    >
-                      {t("cliTools.optionalTag") || "Optional"}
-                    </span>
-                  )}
                   <div>
                     {toolStatus === "installed" ? (
                       <span
@@ -374,7 +470,7 @@ export default function CliToolsCard() {
                 </div>
 
                 {/* Auth status block */}
-                {auth && (
+                {auth && tool.name !== "dsh" && (
                   <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginTop: 2 }}>
                     <span style={{ fontSize: 11, fontWeight: 600, color: "#57606a" }}>
                       {t("cliTools.authStatus")}:
@@ -432,55 +528,111 @@ export default function CliToolsCard() {
                         style={{ fontSize: 10, padding: "2px 8px" }}
                         onClick={handleRecheckAuth}
                         disabled={loading || actionLoadingTool !== null || launchingAuth !== null || recheckingAuth}
-                        data-testid="btn-recheck-auth-codex"
+                        data-testid={`btn-recheck-auth-${tool.name}`}
                       >
                         {recheckingAuth ? "..." : (t("cliTools.btnRecheckAuth") || "再確認")}
                       </button>
                     )}
                   </div>
                 )}
+                {tool.name === "dsh" && (() => {
+                  const readiness = !tool.installed
+                    ? { label: t("cliTools.dshReadinessNotInstalled"), bg: "#f6f8fa", fg: "#57606a", border: "#d0d7de", state: "not_installed" }
+                    : auth?.dsh_api_key_status !== "configured"
+                    ? { label: t("cliTools.dshReadinessNeedsApiKey"), bg: "#fff8c5", fg: "#9a6700", border: "#d4a72c", state: "needs_api_key" }
+                    : dshApiTestResult?.status === "available"
+                    ? { label: `✓ ${t("cliTools.dshReadinessAvailable")}`, bg: "#dafbe1", fg: "#1a7f37", border: "#aceebb", state: "available" }
+                    : dshApiTestResult
+                    ? { label: `✗ ${t("cliTools.dshReadinessUnavailable")}`, bg: "#ffebe9", fg: "#cf222e", border: "#ff8182", state: "unavailable" }
+                    : { label: t("cliTools.dshReadinessUntested"), bg: "#ddf4ff", fg: "#0969da", border: "#54aeff", state: "untested" };
+                  return (
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginTop: 2 }}>
+                      <span style={{ fontSize: 11, fontWeight: 600, color: "#57606a" }}>
+                        {t("cliTools.authStatus")}:
+                      </span>
+                      <span
+                        style={{
+                          fontSize: 10,
+                          fontWeight: 600,
+                          background: readiness.bg,
+                          color: readiness.fg,
+                          padding: "1px 6px",
+                          borderRadius: 4,
+                          border: `1px solid ${readiness.border}`,
+                        }}
+                        data-testid="dsh-readiness-badge"
+                        data-state={readiness.state}
+                      >
+                        {readiness.label}
+                      </span>
+                      {tool.installed && auth && (
+                        <button
+                          type="button"
+                          className="btn"
+                          style={{ fontSize: 10, padding: "2px 8px" }}
+                          onClick={handleTestDshApiConnection}
+                          disabled={
+                            loading ||
+                            actionLoadingTool !== null ||
+                            testingDshApi ||
+                            auth.dsh_api_key_status !== "configured"
+                          }
+                          data-testid="btn-test-dsh-api"
+                        >
+                          {testingDshApi ? "..." : t("cliTools.btnTestDshApi")}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
                 {/* Codex-specific identity and home info */}
-                {tool.name === "codex" && auth && (
-                  <div style={{ display: "flex", flexDirection: "column", gap: 3, marginTop: 4 }}>
-                    {auth.status === "authenticated" && (
-                      <div style={{ fontSize: 11, color: "#24292f" }} data-testid="codex-account-identity">
-                        <strong>{t("cliTools.accountIdentity")}:</strong>{" "}
-                        {auth.account_identity ?? t("cliTools.identityUnknown")}
-                      </div>
-                    )}
-                    {auth.codex_home && (
-                      <div style={{ fontSize: 10, color: "#57606a", wordBreak: "break-all" }} data-testid="codex-effective-home">
-                        <strong>{t("cliTools.effectiveCodexHome")}:</strong>{" "}
-                        <code>{auth.codex_home}</code>
-                      </div>
-                    )}
-                    {auth.last_checked_at && (
-                      <div style={{ fontSize: 10, color: "#8c959f" }} data-testid="codex-last-checked">
-                        {t("cliTools.lastCheckedAt")}: {new Date(auth.last_checked_at).toLocaleTimeString()}
-                      </div>
-                    )}
+                {tool.name === "codex" &&
+                  auth &&
+                  ((auth.status === "authenticated" && auth.account_identity) || auth.codex_home) && (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 3, marginTop: 4 }}>
+                      {auth.status === "authenticated" && auth.account_identity && (
+                        <div style={{ fontSize: 11, color: "#24292f" }} data-testid="codex-account-identity">
+                          <strong>{t("cliTools.accountIdentity")}:</strong>{" "}
+                          {auth.account_identity}
+                        </div>
+                      )}
+                      {auth.codex_home && (
+                        <div style={{ fontSize: 10, color: "#57606a", wordBreak: "break-all" }} data-testid="codex-effective-home">
+                          <strong>{t("cliTools.effectiveCodexHome")}:</strong>{" "}
+                          <code>{auth.codex_home}</code>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                {tool.name === "dsh" && auth && (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 3, marginTop: 4, fontSize: 10, color: "#57606a" }} data-testid="dsh-auth-state">
+                    <div data-testid="dsh-api-key-status">
+                      <strong>{t("cliTools.dshApiKeyStatus")}:</strong>{" "}
+                      {auth.dsh_api_key_status === "configured"
+                        ? t("cliTools.dshApiKeyAutoApplied")
+                        : t("cliTools.dshApiKeyNotConfiguredGateway")}
+                    </div>
+                    <div data-testid="dsh-api-connection-status">
+                      <strong>{t("cliTools.dshApiConnectionStatus")}:</strong>{" "}
+                      {dshApiTestResult
+                        ? `${
+                            dshApiTestResult.status === "available"
+                              ? t("cliTools.dshApiAvailable")
+                              : dshApiTestResult.status === "not_configured"
+                              ? t("cliTools.dshApiNotConfigured")
+                              : dshApiTestResult.status === "auth_error"
+                              ? t("cliTools.dshApiAuthError")
+                              : dshApiTestResult.status === "permission_or_quota_error"
+                              ? t("cliTools.dshApiQuotaOrPermissionError")
+                              : t("cliTools.dshApiConnectionError")
+                          }${dshApiTestResult.http_status ? ` (HTTP ${dshApiTestResult.http_status})` : ""}`
+                        : t("cliTools.dshApiNotTested")}
+                    </div>
                   </div>
                 )}
                 {auth?.message && (
                   <div style={{ fontSize: 10, color: "#656d76", fontStyle: "italic" }} data-testid={`auth-message-${tool.name}`}>
                     {auth.message}
-                  </div>
-                )}
-
-                {tool.name === "gemini" && (
-                  <div
-                    style={{
-                      fontSize: 10,
-                      color: "#9a6700",
-                      background: "#fff8c5",
-                      border: "1px solid #d4a72c",
-                      borderRadius: 4,
-                      padding: "4px 8px",
-                      marginTop: 2,
-                    }}
-                    data-testid="gemini-sandbox-warning"
-                  >
-                    ⚠ {t("cliTools.geminiWindowsSandboxWarning")}
                   </div>
                 )}
 
@@ -550,9 +702,6 @@ export default function CliToolsCard() {
                     {tool.path}
                   </div>
                 )}
-                <div style={{ fontSize: 10, color: "#8c959f" }}>
-                  npm: <code>{tool.package_name}</code>
-                </div>
               </div>
 
               <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
@@ -583,8 +732,212 @@ export default function CliToolsCard() {
                 ) : null}
               </div>
             </div>
+            );
+          };
+
+          const allTools = tools ?? [];
+          const codexTools = allTools.filter((t) => t.name === "codex");
+          const otherTools = allTools.filter((t) => t.name !== "codex");
+
+          return (
+            <>
+              {codexTools.map(renderCliToolItem)}
+              {antigravityCliStatus?.is_dev_channel && (
+                <div
+                  data-testid="cli-tool-row-antigravity_cli"
+              style={{
+                background: "#fff",
+                border: "1px solid #e1e4e8",
+                borderRadius: 6,
+                padding: "10px 14px",
+                display: "flex",
+                flexDirection: "column",
+                gap: 4,
+              }}
+            >
+              {/* 1. Header row (matches Codex CLI) */}
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <span style={{ fontSize: 13, fontWeight: 700, color: "#1f2937" }}>
+                  Antigravity CLI
+                </span>
+                <span
+                  data-testid="install-status-antigravity_cli"
+                  style={{ fontSize: 11, color: antigravityCliStatus.installed ? "#1a7f37" : "#57606a", fontWeight: antigravityCliStatus.installed ? 600 : 500 }}
+                >
+                  {antigravityCliStatus.installed
+                    ? antigravityCliStatus.installed_version
+                      ? `✓ ${t("antigravity.cliToolInstalled")} (${antigravityCliStatus.installed_version})`
+                      : `✓ ${t("antigravity.cliToolInstalled")}`
+                    : `✗ ${t("antigravity.cliToolNotInstalled")}`}
+                </span>
+                {antigravityCliStatus.installed &&
+                  antigravityCliStatus.installed_version &&
+                  antigravityCliStatus.latest_check_supported &&
+                  antigravityCliStatus.latest_checked_at &&
+                  antigravityCliStatus.latest_version &&
+                  !antigravityCliStatus.latest_check_error && (
+                    antigravityCliStatus.update_available ? (
+                      <span
+                        data-testid="update-badge-antigravity_cli"
+                        style={{
+                          fontSize: 10,
+                          fontWeight: 600,
+                          background: "#ddf4ff",
+                          color: "#0969da",
+                          padding: "1px 6px",
+                          borderRadius: 4,
+                          border: "1px solid #54aeff",
+                        }}
+                      >
+                        ↑ {t("antigravity.cliToolUpdateAvailable") || "Update available"}: {antigravityCliStatus.latest_version}
+                      </span>
+                    ) : (
+                      <span
+                        data-testid="uptodate-badge-antigravity_cli"
+                        style={{
+                          fontSize: 10,
+                          color: "#1a7f37",
+                          fontWeight: 500,
+                        }}
+                      >
+                        {t("antigravity.cliToolUpToDate") || "Up to date"}
+                      </span>
+                    )
+                  )}
+                {antigravityCliStatus.latest_check_error && (
+                  <span
+                    style={{
+                      fontSize: 10,
+                      fontWeight: 500,
+                      background: "#fff8c5",
+                      color: "#9a6700",
+                      padding: "1px 6px",
+                      borderRadius: 4,
+                      border: "1px solid #d4a72c",
+                    }}
+                    data-testid="latest-check-error-antigravity_cli"
+                  >
+                    ⚠ {t("cliTools.latestCheckFailed") || "最新版の確認に失敗"}: {antigravityCliStatus.latest_check_error}
+                  </span>
+                )}
+              </div>
+
+              {/* 2. Auth status row (aligned 1-to-1 with Codex CLI: 3-state badge + Login/Launch + Recheck) */}
+              <div
+                data-testid="antigravity-cli-auth-status"
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                  flexWrap: "wrap",
+                  marginTop: 2,
+                }}
+              >
+                <span style={{ fontSize: 11, fontWeight: 600, color: "#57606a" }}>
+                  {t("cliTools.authStatus")}:
+                </span>
+                <span
+                  data-testid="auth-badge-antigravity_cli"
+                  style={{
+                    fontSize: 10,
+                    padding: "1px 6px",
+                    borderRadius: 4,
+                    fontWeight: 600,
+                    background:
+                      antigravityCliStatus.auth_status === "authenticated"
+                        ? "#dafbe1"
+                        : antigravityCliStatus.auth_status === "not_authenticated"
+                        ? "#ffebe9"
+                        : "#f6f8fa",
+                    color:
+                      antigravityCliStatus.auth_status === "authenticated"
+                        ? "#1a7f37"
+                        : antigravityCliStatus.auth_status === "not_authenticated"
+                        ? "#cf222e"
+                        : "#57606a",
+                    border: `1px solid ${
+                      antigravityCliStatus.auth_status === "authenticated"
+                        ? "#aceebb"
+                        : antigravityCliStatus.auth_status === "not_authenticated"
+                        ? "#ff8182"
+                        : "#d0d7de"
+                    }`,
+                  }}
+                >
+                  {antigravityCliStatus.auth_status === "authenticated"
+                    ? `✓ ${t("cliTools.authAuthenticated")}`
+                    : antigravityCliStatus.auth_status === "not_authenticated"
+                    ? `✗ ${t("cliTools.authNotAuthenticated")}`
+                    : `? ${t("cliTools.authUnknown")}`}
+                </span>
+                {antigravityCliStatus.can_launch_login && (
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ fontSize: 10, padding: "2px 8px" }}
+                    data-testid="btn-open-antigravity_cli"
+                    disabled={launchingAuth !== null}
+                    onClick={() =>
+                      setConfirmAuthTool({
+                        name: "antigravity_cli",
+                        display_name: "Antigravity CLI",
+                      })
+                    }
+                  >
+                    {launchingAuth === "antigravity_cli" ? "..." : t("cliTools.btnLaunchAuth")}
+                  </button>
+                )}
+                {antigravityCliStatus.installed && (
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ fontSize: 10, padding: "2px 8px" }}
+                    data-testid="btn-recheck-auth-antigravity_cli"
+                    disabled={loading || launchingAuth !== null || recheckingAgyAuth}
+                    onClick={handleRecheckAntigravityAuth}
+                  >
+                    {recheckingAgyAuth ? "..." : (t("cliTools.btnRecheckAuth") || "再確認")}
+                  </button>
+                )}
+              </div>
+
+              {/* 3. Default Profile Path (matches Codex CLI) */}
+              {antigravityCliStatus.effective_home && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 3, marginTop: 4 }}>
+                  <div
+                    style={{ fontSize: 10, color: "#57606a", wordBreak: "break-all" }}
+                    data-testid="antigravity-cli-effective-home"
+                  >
+                    <strong>{t("cliTools.defaultAntigravityHome")}:</strong>{" "}
+                    <code>{antigravityCliStatus.effective_home}</code>
+                  </div>
+                </div>
+              )}
+
+              {/* 4. Executable path (matches Codex CLI) */}
+              {antigravityCliStatus.path && (
+                <div
+                  style={{ fontSize: 11, color: "#57606a", fontFamily: "monospace", wordBreak: "break-all" }}
+                  data-testid="antigravity-cli-path"
+                >
+                  {antigravityCliStatus.path}
+                </div>
+              )}
+
+              {/* 6. Error reasons if any */}
+              {antigravityCliStatus.reasons.length > 0 && (
+                <ul style={{ margin: "4px 0 0 16px", padding: 0, fontSize: 10, color: "#cf222e" }}>
+                  {antigravityCliStatus.reasons.map((r, idx) => (
+                    <li key={idx}>{r}</li>
+                  ))}
+                </ul>
+              )}
+                </div>
+              )}
+              {otherTools.map(renderCliToolItem)}
+            </>
           );
-        })}
+        })()}
       </div>
 
       {/* Confirmation Modal */}
@@ -684,12 +1037,12 @@ export default function CliToolsCard() {
             <h4 style={{ margin: "0 0 10px 0", fontSize: 15, fontWeight: 700, color: "#24292f" }}>
               {t("cliTools.launchModalTitle")}: {confirmAuthTool.display_name}
             </h4>
-            <p style={{ margin: "0 0 14px 0", fontSize: 13, color: "#57606a", lineHeight: 1.5 }}>
+            <p style={{ margin: "0 0 14px 0", fontSize: 13, color: "#57606a", lineHeight: 1.5 }} data-testid="cli-auth-modal-desc">
               {confirmAuthTool.name === "codex"
                 ? t("cliTools.launchModalCodexDesc")
-                : confirmAuthTool.name === "gemini"
-                ? t("cliTools.launchModalGeminiDesc")
-                : t("cliTools.launchModalDshDesc")}
+                : confirmAuthTool.name === "antigravity_cli"
+                  ? t("cliTools.antigravityOpenCliModalDesc")
+                  : t("cliTools.launchModalDshDesc")}
             </p>
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 10 }}>
               <button

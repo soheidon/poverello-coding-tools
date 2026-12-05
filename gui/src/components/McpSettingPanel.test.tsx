@@ -2005,6 +2005,7 @@ describe("McpSettingPanel - Direct DeepSeek Model Selection & Legacy Compatibili
       }));
 
       expect(options).toEqual([
+        { value: "glm-5.4", label: "GLM-5.4" },
         { value: "glm-5.3", label: "GLM-5.3" },
         { value: "glm-5.3-flash", label: "GLM-5.3 Flash" },
         { value: "glm-5.3-flashx", label: "GLM-5.3 FlashX" },

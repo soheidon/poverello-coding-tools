@@ -112,6 +112,10 @@ pub struct PinnedWorkflowTarget {
 pub struct PinnedWorkflowLaunch {
     pub role_assignment: RoleAssignment,
     pub pinned_target: PinnedWorkflowTarget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_token: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -429,6 +433,140 @@ fn write_active_plan_state_unlocked(
     Ok(())
 }
 
+/// Synchronizes `<repo_root>/.plan/.active-plan.json` for a single surface from the
+/// authoritative `project-registry.json` without clobbering the other surface, legacy slots,
+/// role assignments, or unknown JSON fields.
+pub fn sync_repo_active_plan_mirror_at(
+    locks_dir: &Path,
+    repo_root: &Path,
+    surface: &str,
+    plan_path: Option<&str>,
+    project_id: &str,
+    expected_mirror_sha256: Option<&str>,
+) -> Result<Option<String>, String> {
+    if !matches!(surface, "codex" | "antigravity") {
+        return Err(format!("Unsupported Autocode surface: '{surface}'"));
+    }
+    if !repo_root.exists() || !repo_root.is_dir() {
+        return Err(format!(
+            "Repository root does not exist: '{}'",
+            repo_root.display()
+        ));
+    }
+    if crate::codex_global_rules::check_symlink_or_reparse(repo_root) {
+        return Err(format!(
+            "Repository root is a symlink or reparse point: '{}'",
+            repo_root.display()
+        ));
+    }
+    let plan_dir = repo_root.join(PLAN_DIR_NAME);
+    if plan_dir.exists() && crate::codex_global_rules::check_symlink_or_reparse(&plan_dir) {
+        return Err(format!(
+            ".plan directory is a symlink or reparse point: '{}'",
+            plan_dir.display()
+        ));
+    }
+    let active_file = plan_dir.join(ACTIVE_PLAN_FILE_NAME);
+    if active_file.exists() && crate::codex_global_rules::check_symlink_or_reparse(&active_file) {
+        return Err(format!(
+            ".active-plan.json is a symlink or reparse point: '{}'",
+            active_file.display()
+        ));
+    }
+
+    let normalized_plan = if let Some(rel) = plan_path.map(str::trim).filter(|s| !s.is_empty()) {
+        let abs = validate_plan_path(repo_root, rel)?;
+        if !abs.exists() || !abs.is_file() {
+            return Err(format!("Plan file does not exist: '{rel}'"));
+        }
+        Some(rel.replace('\\', "/"))
+    } else {
+        None
+    };
+
+    if !active_file.exists() && normalized_plan.is_none() {
+        return Ok(None);
+    }
+
+    let _lock = acquire_plan_mutation_lock_at(locks_dir, &active_file)?;
+
+    let mut state = if active_file.exists() {
+        let bytes = std::fs::read(&active_file)
+            .map_err(|e| format!("Failed to read .active-plan.json mirror: {e}"))?;
+        let current_sha = format!("{:x}", Sha256::digest(&bytes));
+        if let Some(expected_sha) = expected_mirror_sha256 {
+            if !current_sha.eq_ignore_ascii_case(expected_sha.trim()) {
+                return Err(format!(
+                    "External modification detected on '{}' (expected sha256 {}, got {}); refusing to overwrite",
+                    active_file.display(),
+                    expected_sha.trim(),
+                    current_sha
+                ));
+            }
+        }
+        let raw = String::from_utf8(bytes)
+            .map_err(|e| format!(".active-plan.json is not valid UTF-8: {e}"))?;
+        serde_json::from_str::<ActivePlanState>(&raw)
+            .map_err(|e| format!("Failed to parse .active-plan.json mirror: {e}"))?
+    } else {
+        ActivePlanState {
+            active_plan_path: None,
+            last_updated_unix: 0,
+            role_assignments: std::collections::HashMap::new(),
+            surfaces: std::collections::HashMap::new(),
+            project_roles: std::collections::BTreeMap::new(),
+            extra: std::collections::BTreeMap::new(),
+        }
+    };
+
+    let canonical_repo = repo_root
+        .canonicalize()
+        .unwrap_or_else(|_| repo_root.to_path_buf());
+    let entry = state.surfaces.entry(surface.to_string()).or_default();
+    entry.active_plan_path = normalized_plan.clone();
+    if let Some(ref rel) = normalized_plan {
+        let slot_id = entry
+            .active_slot_id
+            .clone()
+            .unwrap_or_else(|| "primary".to_string());
+        entry.active_slot_id = Some(slot_id.clone());
+        entry.slots.insert(slot_id, rel.clone());
+    } else {
+        entry.active_slot_id = None;
+    }
+    entry.extra.insert(
+        "project_id".to_string(),
+        serde_json::Value::String(project_id.to_string()),
+    );
+    entry.extra.insert(
+        "canonical_repo_root".to_string(),
+        serde_json::Value::String(canonical_repo.to_string_lossy().to_string()),
+    );
+
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    state.last_updated_unix = now_unix;
+    entry.extra.insert(
+        "registry_synced_unix".to_string(),
+        serde_json::Value::Number(serde_json::Number::from(now_unix)),
+    );
+    if normalized_plan.is_none()
+        && state
+            .surfaces
+            .values()
+            .all(|s| s.active_plan_path.is_none())
+    {
+        state.active_plan_path = None;
+    }
+
+    write_active_plan_state_unlocked(repo_root, &state)?;
+    let written_bytes = std::fs::read(&active_file)
+        .map_err(|e| format!("Failed to re-read .active-plan.json mirror: {e}"))?;
+    Ok(Some(format!("{:x}", Sha256::digest(&written_bytes))))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreatePlanRequest {
     pub name: String,
@@ -450,6 +588,16 @@ pub struct AuditTrailEvent {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StructuredFinding {
+    pub finding_id: String,
+    pub severity: String,
+    pub status: String,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ExecutionCheckpoint {
     pub checkpoint_version: u32,
     pub workflow: String,
@@ -464,6 +612,8 @@ pub struct ExecutionCheckpoint {
     #[serde(default)]
     pub workflow_run_id: String,
     #[serde(default)]
+    pub operation_id: String,
+    #[serde(default)]
     pub completed_work: Vec<String>,
     #[serde(default)]
     pub modified_files: Vec<String>,
@@ -475,6 +625,8 @@ pub struct ExecutionCheckpoint {
     pub review_result: String,
     #[serde(default)]
     pub unresolved_findings: Vec<String>,
+    #[serde(default)]
+    pub structured_findings: Vec<StructuredFinding>,
     #[serde(default)]
     pub pending_work: Vec<String>,
     #[serde(default)]
@@ -1225,9 +1377,32 @@ pub fn launch_pinned_plan_workflow(
     role_assignment: RoleAssignment,
 ) -> Result<PinnedWorkflowLaunch, String> {
     let pinned_target = resolve_and_pin_workflow_target(repo_root, surface, explicit_slot_id)?;
+    let workflow_run_id = anthro_bridge_mcp_server::plan_lifecycle::generate_opaque_token("run");
+    let launch_token = anthro_bridge_mcp_server::plan_lifecycle::generate_opaque_token("povlaunch");
+    let journal_dir = crate::paths::plan_run_journals_dir();
+    let locks_dir = crate::paths::plan_locks_dir();
+    let abs_plan = validate_plan_path(repo_root, &pinned_target.plan_path)?;
+    let canonical_repo = repo_root
+        .canonicalize()
+        .unwrap_or_else(|_| repo_root.to_path_buf());
+    issue_launch_authorization_at(
+        &journal_dir,
+        &locks_dir,
+        &abs_plan,
+        &workflow_run_id,
+        &launch_token,
+        RunLogicalIdentity {
+            project_id: pinned_target.project_id.clone(),
+            surface: pinned_target.surface.clone(),
+            repo_root: canonical_repo.to_string_lossy().to_string(),
+            plan_path: pinned_target.plan_path.clone(),
+        },
+    )?;
     Ok(PinnedWorkflowLaunch {
         role_assignment,
         pinned_target,
+        workflow_run_id: Some(workflow_run_id),
+        launch_token: Some(launch_token),
     })
 }
 
@@ -1248,20 +1423,39 @@ pub fn launch_pinned_plan_workflow_for_plan(
         .canonicalize()
         .map_err(|e| format!("Cannot canonicalize selected plan repository: {e}"))?;
     let abs_path = validate_plan_path(&repo_root, &context.plan_path)?;
-    let details = plan_details(&context.plan_path, abs_path)?;
+    let details = plan_details(&context.plan_path, abs_path.clone())?;
     let pinned_target = PinnedWorkflowTarget {
-        project_id: Some(context.project_id),
+        project_id: Some(context.project_id.clone()),
         repository: repo_root.to_string_lossy().to_string(),
-        surface: context.surface,
+        surface: context.surface.clone(),
         slot_id: "selected-plan".to_string(),
-        plan_path: details.rel_path,
+        plan_path: details.rel_path.clone(),
         sha256_hash: checkpoint_revision_digest(&details.content),
         file_identity: details.file_identity,
     };
     verify_pinned_workflow_target(&pinned_target)?;
+    let workflow_run_id = anthro_bridge_mcp_server::plan_lifecycle::generate_opaque_token("run");
+    let launch_token = anthro_bridge_mcp_server::plan_lifecycle::generate_opaque_token("povlaunch");
+    let journal_dir = crate::paths::plan_run_journals_dir();
+    let locks_dir = crate::paths::plan_locks_dir();
+    issue_launch_authorization_at(
+        &journal_dir,
+        &locks_dir,
+        &abs_path,
+        &workflow_run_id,
+        &launch_token,
+        RunLogicalIdentity {
+            project_id: Some(context.project_id),
+            surface: context.surface,
+            repo_root: repo_root.to_string_lossy().to_string(),
+            plan_path: details.rel_path,
+        },
+    )?;
     Ok(PinnedWorkflowLaunch {
         role_assignment,
         pinned_target,
+        workflow_run_id: Some(workflow_run_id),
+        launch_token: Some(launch_token),
     })
 }
 
@@ -1483,6 +1677,111 @@ pub fn create_plan_file(
 static PLAN_MUTATION_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+pub struct CrossProcessPlanLock {
+    _in_process_guard: std::sync::MutexGuard<'static, ()>,
+    lock_file: Option<std::fs::File>,
+}
+
+impl Drop for CrossProcessPlanLock {
+    fn drop(&mut self) {
+        if let Some(ref lock_file) = self.lock_file {
+            let _ = lock_file.unlock();
+        }
+    }
+}
+
+fn plan_lock_file_path(locks_dir: &Path, abs_path: &Path) -> PathBuf {
+    let canonical = abs_path
+        .canonicalize()
+        .unwrap_or_else(|_| abs_path.to_path_buf());
+    let key_input = canonical.to_string_lossy().to_lowercase();
+    let lock_hash = format!("{:x}", Sha256::digest(key_input.as_bytes()));
+    locks_dir.join(format!("{}.lock", &lock_hash[..32]))
+}
+
+pub fn acquire_plan_mutation_lock(abs_path: &Path) -> Result<CrossProcessPlanLock, String> {
+    let locks_dir = crate::paths::plan_locks_dir();
+    acquire_plan_mutation_lock_at(&locks_dir, abs_path)
+}
+
+pub fn acquire_plan_mutation_lock_at(
+    locks_dir: &Path,
+    abs_path: &Path,
+) -> Result<CrossProcessPlanLock, String> {
+    let in_process_guard = PLAN_MUTATION_LOCK
+        .lock()
+        .map_err(|e| format!("Failed to acquire plan mutation lock: {e}"))?;
+
+    std::fs::create_dir_all(locks_dir)
+        .map_err(|e| format!("Failed to create plan lock directory: {e}"))?;
+
+    let lock_path = plan_lock_file_path(locks_dir, abs_path);
+
+    let lock_file = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .map_err(|e| format!("Failed to open cross-process plan lock file: {e}"))?;
+
+    lock_file
+        .lock()
+        .map_err(|e| format!("Failed to acquire cross-process exclusive plan lock: {e}"))?;
+
+    Ok(CrossProcessPlanLock {
+        _in_process_guard: in_process_guard,
+        lock_file: Some(lock_file),
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_EXISTING_LOCK_ATTEMPT_TX: std::cell::RefCell<Option<std::sync::mpsc::Sender<()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Acquires the cross-process lock ONLY if the lock file already exists on disk.
+/// Never creates lock directories or lock files, and fails closed if no lock file exists yet
+/// so a read-only verifier cannot race unlocked against a concurrent writer in another process.
+pub fn acquire_existing_plan_lock_at(
+    locks_dir: &Path,
+    abs_path: &Path,
+) -> Result<CrossProcessPlanLock, String> {
+    let in_process_guard = PLAN_MUTATION_LOCK
+        .lock()
+        .map_err(|e| format!("Failed to acquire plan lock: {e}"))?;
+
+    let lock_path = plan_lock_file_path(locks_dir, abs_path);
+    if !lock_path.exists() {
+        return Err(format!(
+            "Cross-process plan lock does not exist for '{}'; cannot perform consistent read-only verification before lock initialization",
+            abs_path.display()
+        ));
+    }
+
+    let lock_file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .map_err(|e| format!("Failed to open existing cross-process plan lock file: {e}"))?;
+
+    #[cfg(test)]
+    TEST_EXISTING_LOCK_ATTEMPT_TX.with(|cell| {
+        if let Some(tx) = cell.borrow_mut().take() {
+            let _ = tx.send(());
+        }
+    });
+
+    lock_file
+        .lock()
+        .map_err(|e| format!("Failed to acquire cross-process plan lock: {e}"))?;
+
+    Ok(CrossProcessPlanLock {
+        _in_process_guard: in_process_guard,
+        lock_file: Some(lock_file),
+    })
+}
+
 fn plan_file_identity(path: &Path) -> Result<String, String> {
     let file = std::fs::File::open(path)
         .map_err(|e| format!("Failed to open plan for identity check: {e}"))?;
@@ -1516,9 +1815,7 @@ pub fn apply_plan_candidate_if_unchanged(
         );
     }
     let abs_path = validate_plan_path(repo_root, rel_path)?;
-    let _lock = PLAN_MUTATION_LOCK
-        .lock()
-        .map_err(|e| format!("Failed to acquire plan mutation lock: {e}"))?;
+    let _lock = acquire_plan_mutation_lock(&abs_path)?;
     let current =
         std::fs::read_to_string(&abs_path).map_err(|e| format!("Failed to read plan: {e}"))?;
     let current_hash = format!("{:x}", Sha256::digest(current.as_bytes()));
@@ -1606,9 +1903,7 @@ pub fn append_audit_trail_event(
         return Err(format!("Plan file does not exist: '{rel_path}'"));
     }
 
-    let _lock = PLAN_MUTATION_LOCK
-        .lock()
-        .map_err(|e| format!("Failed to acquire plan mutation lock: {e}"))?;
+    let _lock = acquire_plan_mutation_lock(&abs_path)?;
 
     let content =
         std::fs::read_to_string(&abs_path).map_err(|e| format!("Failed to read plan file: {e}"))?;
@@ -1782,11 +2077,16 @@ pub fn render_checkpoint_markdown(cp: &ExecutionCheckpoint) -> String {
     out.push_str(&format!("- Repository: {}\n", cp.repository));
     out.push_str(&format!("- Active Plan: {}\n", cp.active_plan));
     out.push_str(&format!("- Plan Revision: {}\n", cp.plan_revision));
-    out.push_str(&format!(
-        "- Plan File Identity: {}\n",
-        cp.plan_file_identity
-    ));
+    if !cp.plan_file_identity.is_empty() {
+        out.push_str(&format!(
+            "- Plan File Identity: {}\n",
+            cp.plan_file_identity
+        ));
+    }
     out.push_str(&format!("- Workflow Run ID: {}\n", cp.workflow_run_id));
+    if !cp.operation_id.is_empty() {
+        out.push_str(&format!("- Operation ID: {}\n", cp.operation_id));
+    }
     out.push('\n');
     out.push_str("### Completed Work\n");
     if cp.completed_work.is_empty() {
@@ -1854,24 +2154,51 @@ pub fn render_checkpoint_markdown(cp: &ExecutionCheckpoint) -> String {
     out
 }
 
-fn checkpoint_revision_digest(content: &str) -> String {
-    let revision_content = if let Some((start_idx, end_idx)) = find_checkpoint_markers(content) {
-        let section_start = content[..start_idx]
+/// Computes the canonical checkpoint-excluded plan revision digest from raw plan bytes.
+///
+/// Contract:
+/// - Rejects invalid UTF-8.
+/// - Strips a leading UTF-8 BOM (`\u{FEFF}`) if present.
+/// - Normalizes `\r\n` and standalone `\r` to `\n` without NFC/NFD Unicode normalization.
+/// - Excludes the standalone checkpoint section (from `## Poverello Execution Checkpoint`
+///   if present before the start marker, through `CHECKPOINT_END_MARKER`).
+/// - Trims trailing `\n` from prefix and leading `\n` from suffix, joining with `\n\n`
+///   only when both sides are non-empty.
+/// - Returns lowercase hex SHA-256 of the resulting UTF-8 (no BOM) bytes.
+pub fn canonical_plan_revision_from_bytes(bytes: &[u8]) -> Result<String, String> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|e| format!("Plan file is not valid UTF-8: {e}"))?;
+    let without_bom = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+    let normalized = without_bom.replace("\r\n", "\n").replace('\r', "\n");
+
+    let revision_content = if let Some((start_idx, end_idx)) = find_checkpoint_markers(&normalized) {
+        let section_start = normalized[..start_idx]
             .rfind(CHECKPOINT_SECTION_HEADER)
+            .filter(|&hdr_idx| {
+                let between = &normalized[hdr_idx + CHECKPOINT_SECTION_HEADER.len()..start_idx];
+                between.trim().is_empty()
+            })
             .unwrap_or(start_idx);
         let after_end = end_idx + CHECKPOINT_END_MARKER.len();
-        let prefix = content[..section_start].trim_end();
-        let suffix = content[after_end..].trim_start();
-        if suffix.starts_with("---") {
-            let suffix = suffix.trim_start_matches('-').trim_start();
-            format!("{}\n\n{}", prefix, suffix)
-        } else {
-            format!("{}{}", prefix, suffix)
+        let prefix = normalized[..section_start].trim_end_matches('\n');
+        let suffix = normalized[after_end..].trim_start_matches('\n');
+        match (prefix.is_empty(), suffix.is_empty()) {
+            (false, false) => format!("{prefix}\n\n{suffix}"),
+            (false, true) => prefix.to_string(),
+            (true, false) => suffix.to_string(),
+            (true, true) => String::new(),
         }
     } else {
-        content.to_string()
+        normalized
     };
-    format!("{:x}", Sha256::digest(revision_content.as_bytes()))
+
+    Ok(format!("{:x}", Sha256::digest(revision_content.as_bytes())))
+}
+
+pub fn checkpoint_revision_digest(content: &str) -> String {
+    canonical_plan_revision_from_bytes(content.as_bytes()).unwrap_or_else(|_| {
+        format!("{:x}", Sha256::digest(content.as_bytes()))
+    })
 }
 
 pub fn extract_execution_checkpoint(content: &str) -> Option<ExecutionCheckpoint> {
@@ -1902,12 +2229,14 @@ pub fn extract_execution_checkpoint(content: &str) -> Option<ExecutionCheckpoint
         plan_revision: String::new(),
         plan_file_identity: String::new(),
         workflow_run_id: String::new(),
+        operation_id: String::new(),
         completed_work: Vec::new(),
         modified_files: Vec::new(),
         validation: Vec::new(),
         reviewer: String::new(),
         review_result: String::new(),
         unresolved_findings: Vec::new(),
+        structured_findings: Vec::new(),
         pending_work: Vec::new(),
         timestamp: String::new(),
     };
@@ -1952,6 +2281,8 @@ pub fn extract_execution_checkpoint(content: &str) -> Option<ExecutionCheckpoint
                 cp.plan_file_identity = trimmed["- Plan File Identity:".len()..].trim().to_string();
             } else if trimmed.starts_with("- Workflow Run ID:") {
                 cp.workflow_run_id = trimmed["- Workflow Run ID:".len()..].trim().to_string();
+            } else if trimmed.starts_with("- Operation ID:") {
+                cp.operation_id = trimmed["- Operation ID:".len()..].trim().to_string();
             }
         } else if current_section == "completed" && trimmed.starts_with("- ") {
             let item = trimmed[2..].trim();
@@ -1996,8 +2327,8 @@ pub fn extract_execution_checkpoint(content: &str) -> Option<ExecutionCheckpoint
     Some(cp)
 }
 
-/// Finds the sole complete checkpoint marker pair outside Markdown fenced code.
-/// Marker examples in documentation are deliberately ignored.
+/// Finds the sole complete standalone checkpoint marker pair outside Markdown fenced code.
+/// Marker examples in documentation or inline substrings are deliberately ignored.
 fn find_checkpoint_markers(content: &str) -> Option<(usize, usize)> {
     let mut fence: Option<(u8, usize)> = None;
     let mut start = None;
@@ -2021,16 +2352,18 @@ fn find_checkpoint_markers(content: &str) -> Option<(usize, usize)> {
                 }
             }
         } else if fence.is_none() {
-            if let Some(pos) = line.find(CHECKPOINT_START_MARKER) {
+            let line_trimmed = line.trim();
+            if line_trimmed == CHECKPOINT_START_MARKER {
                 if start.is_some() {
                     return None;
                 }
+                let pos = line.find(CHECKPOINT_START_MARKER)?;
                 start = Some(offset + pos);
-            }
-            if let Some(pos) = line.find(CHECKPOINT_END_MARKER) {
+            } else if line_trimmed == CHECKPOINT_END_MARKER {
                 if end.is_some() {
                     return None;
                 }
+                let pos = line.find(CHECKPOINT_END_MARKER)?;
                 end = Some(offset + pos);
             }
         }
@@ -2039,7 +2372,6 @@ fn find_checkpoint_markers(content: &str) -> Option<(usize, usize)> {
 
     match (start, end) {
         (Some(s), Some(e)) if s < e => Some((s, e)),
-        (None, None) => None,
         _ => None,
     }
 }
@@ -2060,9 +2392,7 @@ pub fn save_execution_checkpoint(
         return Err(format!("Plan file does not exist: '{rel_path}'"));
     }
 
-    let _lock = PLAN_MUTATION_LOCK
-        .lock()
-        .map_err(|e| format!("Failed to acquire plan mutation lock: {e}"))?;
+    let _lock = acquire_plan_mutation_lock(&abs_path)?;
 
     let content =
         std::fs::read_to_string(&abs_path).map_err(|e| format!("Failed to read plan file: {e}"))?;
@@ -2118,13 +2448,13 @@ pub fn save_execution_checkpoint(
 
             if let Some(pos) = insert_pos {
                 format!(
-                    "{}\n\n{}\n\n---\n\n{}",
+                    "{}\n\n{}\n\n{}",
                     content[..pos].trim_end(),
                     rendered_checkpoint,
                     &content[pos..]
                 )
             } else {
-                format!("{}\n\n---\n\n{}\n", content.trim_end(), rendered_checkpoint)
+                format!("{}\n\n{}\n", content.trim_end(), rendered_checkpoint)
             }
         };
 
@@ -2403,7 +2733,12 @@ fn verify_resumption_preflight_internal(
         );
     }
 
-    if !checkpoint.unresolved_findings.is_empty() {
+    if !checkpoint.unresolved_findings.is_empty()
+        || checkpoint
+            .structured_findings
+            .iter()
+            .any(|f| f.status.eq_ignore_ascii_case("open"))
+    {
         is_resumable = false;
         reasons.push("Unresolved review findings remain in checkpoint".to_string());
     }
@@ -2445,6 +2780,1042 @@ fn verify_resumption_preflight_internal(
         workflow: checkpoint.workflow.clone(),
         status: checkpoint.status.clone(),
         reasons,
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RunLogicalIdentity {
+    pub project_id: Option<String>,
+    pub surface: String,
+    pub repo_root: String,
+    pub plan_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RunJournalOperation {
+    pub operation_id: String,
+    pub plan_revision: String,
+    pub file_identity: String,
+    pub full_sha256: String,
+    pub identity_continuity_verified: bool,
+    pub recovered_from_missing_journal: bool,
+    pub recorded_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PendingJournalOperation {
+    pub operation_id: String,
+    pub pre_plan_revision: String,
+    pub pre_file_identity: String,
+    pub pre_full_sha256: String,
+    pub target_plan_revision: String,
+    pub target_full_sha256: String,
+    pub started_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RunJournalRecord {
+    pub schema_version: u32,
+    pub workflow_run_id: String,
+    pub logical_identity: RunLogicalIdentity,
+    pub last_committed_operation_id: Option<String>,
+    pub plan_revision: String,
+    pub file_identity: String,
+    pub full_sha256: String,
+    pub identity_continuity_verified: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_operation: Option<PendingJournalOperation>,
+    #[serde(default)]
+    pub operations: Vec<RunJournalOperation>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CommitPlanPhaseOutcome {
+    pub details: PlanFileDetails,
+    pub pinned_target: PinnedWorkflowTarget,
+    pub workflow_run_id: String,
+    pub operation_id: String,
+    pub plan_revision: String,
+    pub idempotent_replay: bool,
+    pub journal_updated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct JournalResumptionOutcome {
+    pub preflight: ResumptionPreflightResult,
+    pub details: PlanFileDetails,
+    pub checkpoint: ExecutionCheckpoint,
+    pub canonical_plan_revision: String,
+    pub identity_continuity_verified: bool,
+    pub journal_recovered: bool,
+}
+
+fn validate_safe_run_id(workflow_run_id: &str) -> Result<&str, String> {
+    let trimmed = workflow_run_id.trim();
+    if trimmed.is_empty()
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err("Invalid workflow_run_id format".to_string());
+    }
+    Ok(trimmed)
+}
+
+pub fn run_journal_path(journal_dir: &Path, workflow_run_id: &str) -> Result<PathBuf, String> {
+    let safe_id = validate_safe_run_id(workflow_run_id)?;
+    Ok(journal_dir.join(format!("{safe_id}.json")))
+}
+
+pub fn load_run_journal_at(
+    journal_dir: &Path,
+    workflow_run_id: &str,
+) -> Result<Option<RunJournalRecord>, String> {
+    let path = run_journal_path(journal_dir, workflow_run_id)?;
+    if !path.exists() {
+        return Ok(None);
+    }
+    let bytes = std::fs::read(&path)
+        .map_err(|e| format!("Failed to read run journal '{}': {e}", path.display()))?;
+    let record = serde_json::from_slice::<RunJournalRecord>(&bytes)
+        .map_err(|e| format!("Corrupt run journal '{}': {e}", path.display()))?;
+    Ok(Some(record))
+}
+
+pub fn save_run_journal_atomic_at(
+    journal_dir: &Path,
+    record: &RunJournalRecord,
+) -> Result<(), String> {
+    std::fs::create_dir_all(journal_dir)
+        .map_err(|e| format!("Failed to create run journal directory: {e}"))?;
+    let path = run_journal_path(journal_dir, &record.workflow_run_id)?;
+    let counter = TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let tmp_path = journal_dir.join(format!(
+        "{}.tmp.{}.{}",
+        record.workflow_run_id,
+        std::process::id(),
+        counter
+    ));
+    let payload = serde_json::to_vec_pretty(record)
+        .map_err(|e| format!("Failed to serialize run journal: {e}"))?;
+    {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&tmp_path)
+            .map_err(|e| format!("Failed to create temporary run journal: {e}"))?;
+        f.write_all(&payload)
+            .map_err(|e| format!("Failed to write temporary run journal: {e}"))?;
+        let _ = f.sync_all();
+    }
+    std::fs::rename(&tmp_path, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_path);
+        format!("Failed to atomically commit run journal: {e}")
+    })?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LaunchAuthorizationRecord {
+    pub schema_version: u32,
+    pub workflow_run_id: String,
+    pub launch_token_sha256: String,
+    pub logical_identity: RunLogicalIdentity,
+    pub claimed: bool,
+    pub issued_at: String,
+    pub claimed_at: Option<String>,
+}
+
+fn auth_record_path(
+    journal_dir: &Path,
+    workflow_run_id: &str,
+    kind: &str,
+) -> Result<PathBuf, String> {
+    let safe_id = validate_safe_run_id(workflow_run_id)?;
+    let suffix = match kind {
+        "launch" => "auth.json",
+        "resume" => "resume.auth.json",
+        other => return Err(format!("Invalid authorization kind '{other}'")),
+    };
+    Ok(journal_dir.join(format!("{safe_id}.{suffix}")))
+}
+
+fn issue_scoped_authorization_at(
+    journal_dir: &Path,
+    locks_dir: &Path,
+    abs_plan_path: &Path,
+    workflow_run_id: &str,
+    token: &str,
+    logical_identity: RunLogicalIdentity,
+    kind: &str,
+) -> Result<(), String> {
+    let _lock = acquire_plan_mutation_lock_at(locks_dir, abs_plan_path)?;
+    std::fs::create_dir_all(journal_dir)
+        .map_err(|e| format!("Failed to create authorization directory: {e}"))?;
+    let path = auth_record_path(journal_dir, workflow_run_id, kind)?;
+    let token_hash = format!("{:x}", Sha256::digest(token.trim().as_bytes()));
+    let record = LaunchAuthorizationRecord {
+        schema_version: 1,
+        workflow_run_id: workflow_run_id.trim().to_string(),
+        launch_token_sha256: token_hash,
+        logical_identity,
+        claimed: false,
+        issued_at: chrono::Utc::now().to_rfc3339(),
+        claimed_at: None,
+    };
+    let counter = TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let tmp_path = journal_dir.join(format!(
+        "{}.{}.tmp.{}.{}",
+        record.workflow_run_id,
+        kind,
+        std::process::id(),
+        counter
+    ));
+    let payload = serde_json::to_vec_pretty(&record)
+        .map_err(|e| format!("Failed to serialize {kind} authorization: {e}"))?;
+    std::fs::write(&tmp_path, &payload)
+        .map_err(|e| format!("Failed to write temporary {kind} authorization: {e}"))?;
+    std::fs::rename(&tmp_path, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_path);
+        format!("Failed to commit {kind} authorization: {e}")
+    })?;
+    Ok(())
+}
+
+fn claim_scoped_authorization_at(
+    journal_dir: &Path,
+    locks_dir: &Path,
+    abs_plan_path: &Path,
+    workflow_run_id: &str,
+    token: &str,
+    expected_logical: &RunLogicalIdentity,
+    kind: &str,
+) -> Result<(), String> {
+    use subtle::ConstantTimeEq;
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        return Err(format!(
+            "Unauthorized: {kind} token issued by Poverello host is required to claim write capability."
+        ));
+    }
+    let _lock = acquire_plan_mutation_lock_at(locks_dir, abs_plan_path)?;
+    let path = auth_record_path(journal_dir, workflow_run_id, kind)?;
+    if !path.exists() {
+        return Err(format!(
+            "Unauthorized: no host {kind} authorization found for workflow_run_id '{}'.",
+            workflow_run_id
+        ));
+    }
+    let bytes = std::fs::read(&path)
+        .map_err(|e| format!("Failed to read {kind} authorization: {e}"))?;
+    let mut record: LaunchAuthorizationRecord = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("Corrupt {kind} authorization: {e}"))?;
+
+    if record.claimed {
+        return Err(format!(
+            "Unauthorized: workflow_run_id '{}' {kind} authorization was already claimed by another MCP session.",
+            workflow_run_id
+        ));
+    }
+    if !logical_identity_matches(expected_logical, &record.logical_identity) {
+        return Err(format!(
+            "Unauthorized: {kind} authorization target does not match selected plan."
+        ));
+    }
+    let provided_hash = format!("{:x}", Sha256::digest(trimmed.as_bytes()));
+    if provided_hash
+        .as_bytes()
+        .ct_eq(record.launch_token_sha256.as_bytes())
+        .unwrap_u8()
+        != 1
+    {
+        return Err(format!("Unauthorized: invalid {kind} token."));
+    }
+
+    record.claimed = true;
+    record.claimed_at = Some(chrono::Utc::now().to_rfc3339());
+    let counter = TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let tmp_path = journal_dir.join(format!(
+        "{}.{}.tmp.{}.{}",
+        record.workflow_run_id,
+        kind,
+        std::process::id(),
+        counter
+    ));
+    let payload = serde_json::to_vec_pretty(&record)
+        .map_err(|e| format!("Failed to serialize claimed {kind} authorization: {e}"))?;
+    std::fs::write(&tmp_path, &payload)
+        .map_err(|e| format!("Failed to write temporary claimed {kind} authorization: {e}"))?;
+    std::fs::rename(&tmp_path, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_path);
+        format!("Failed to update {kind} authorization: {e}")
+    })?;
+    Ok(())
+}
+
+pub fn issue_launch_authorization_at(
+    journal_dir: &Path,
+    locks_dir: &Path,
+    abs_plan_path: &Path,
+    workflow_run_id: &str,
+    launch_token: &str,
+    logical_identity: RunLogicalIdentity,
+) -> Result<(), String> {
+    issue_scoped_authorization_at(
+        journal_dir,
+        locks_dir,
+        abs_plan_path,
+        workflow_run_id,
+        launch_token,
+        logical_identity,
+        "launch",
+    )
+}
+
+pub fn claim_launch_authorization_at(
+    journal_dir: &Path,
+    locks_dir: &Path,
+    abs_plan_path: &Path,
+    workflow_run_id: &str,
+    launch_token: &str,
+    expected_logical: &RunLogicalIdentity,
+) -> Result<(), String> {
+    claim_scoped_authorization_at(
+        journal_dir,
+        locks_dir,
+        abs_plan_path,
+        workflow_run_id,
+        launch_token,
+        expected_logical,
+        "launch",
+    )
+}
+
+pub fn issue_resume_authorization_at(
+    journal_dir: &Path,
+    locks_dir: &Path,
+    abs_plan_path: &Path,
+    workflow_run_id: &str,
+    resume_token: &str,
+    logical_identity: RunLogicalIdentity,
+) -> Result<(), String> {
+    issue_scoped_authorization_at(
+        journal_dir,
+        locks_dir,
+        abs_plan_path,
+        workflow_run_id,
+        resume_token,
+        logical_identity,
+        "resume",
+    )
+}
+
+pub fn claim_resume_authorization_at(
+    journal_dir: &Path,
+    locks_dir: &Path,
+    abs_plan_path: &Path,
+    workflow_run_id: &str,
+    resume_token: &str,
+    expected_logical: &RunLogicalIdentity,
+) -> Result<(), String> {
+    claim_scoped_authorization_at(
+        journal_dir,
+        locks_dir,
+        abs_plan_path,
+        workflow_run_id,
+        resume_token,
+        expected_logical,
+        "resume",
+    )
+}
+
+/// Authorizes resumption for an already-checkpointed selected plan, issuing a fresh single-use
+/// resume token bound to the checkpoint's `workflow_run_id` and logical target.
+pub fn authorize_plan_resumption_for_plan(
+    registry_path: &Path,
+    surface: &str,
+    selected_plan_path: &Path,
+    role_assignment: RoleAssignment,
+) -> Result<PinnedWorkflowLaunch, String> {
+    let context = crate::project_registry::resolve_project_context_for_plan_at(
+        registry_path,
+        surface,
+        selected_plan_path,
+    )?;
+    let repo_root = PathBuf::from(&context.repo_root)
+        .canonicalize()
+        .map_err(|e| format!("Cannot canonicalize selected plan repository: {e}"))?;
+    let abs_path = validate_plan_path(&repo_root, &context.plan_path)?;
+    let journal_dir = crate::paths::plan_run_journals_dir();
+    let locks_dir = crate::paths::plan_locks_dir();
+    let outcome = verify_selected_plan_with_journal_at(
+        &journal_dir,
+        &locks_dir,
+        &repo_root,
+        &context.plan_path,
+        &context.surface,
+        Some(&context.project_id),
+        None,
+    )?;
+    if !outcome.preflight.is_resumable {
+        return Err(format!(
+            "Cannot authorize resumption: {}",
+            outcome.preflight.reasons.join("; ")
+        ));
+    }
+    let workflow_run_id = outcome.checkpoint.workflow_run_id.clone();
+    let resume_token = anthro_bridge_mcp_server::plan_lifecycle::generate_opaque_token("povresume");
+    let pinned_target = PinnedWorkflowTarget {
+        project_id: Some(context.project_id.clone()),
+        repository: repo_root.to_string_lossy().to_string(),
+        surface: context.surface.clone(),
+        slot_id: "selected-plan".to_string(),
+        plan_path: outcome.details.rel_path.clone(),
+        sha256_hash: outcome.canonical_plan_revision.clone(),
+        file_identity: outcome.details.file_identity.clone(),
+    };
+    issue_resume_authorization_at(
+        &journal_dir,
+        &locks_dir,
+        &abs_path,
+        &workflow_run_id,
+        &resume_token,
+        RunLogicalIdentity {
+            project_id: Some(context.project_id),
+            surface: context.surface,
+            repo_root: repo_root.to_string_lossy().to_string(),
+            plan_path: outcome.details.rel_path,
+        },
+    )?;
+    Ok(PinnedWorkflowLaunch {
+        role_assignment,
+        pinned_target,
+        workflow_run_id: Some(workflow_run_id),
+        launch_token: Some(resume_token),
+    })
+}
+
+fn logical_identity_matches(
+    expected: &RunLogicalIdentity,
+    actual: &RunLogicalIdentity,
+) -> bool {
+    let norm = |s: &str| {
+        crate::project_registry::strip_windows_verbatim_prefix(s)
+            .trim()
+            .replace('\\', "/")
+            .to_lowercase()
+    };
+    expected.project_id == actual.project_id
+        && expected.surface == actual.surface
+        && norm(&expected.repo_root) == norm(&actual.repo_root)
+        && expected.plan_path.trim().replace('\\', "/")
+            == actual.plan_path.trim().replace('\\', "/")
+}
+
+fn insert_or_replace_checkpoint_section(content: &str, rendered_checkpoint: &str) -> String {
+    if let Some((start_marker_idx, end_marker_start_idx)) = find_checkpoint_markers(content) {
+        let end_marker_idx = end_marker_start_idx + CHECKPOINT_END_MARKER.len();
+        let section_start = content[..start_marker_idx]
+            .rfind(CHECKPOINT_SECTION_HEADER)
+            .filter(|&hdr_idx| {
+                let between = &content[hdr_idx + CHECKPOINT_SECTION_HEADER.len()..start_marker_idx];
+                between.trim().is_empty()
+            })
+            .unwrap_or(start_marker_idx);
+        format!(
+            "{}{}{}",
+            &content[..section_start],
+            rendered_checkpoint,
+            &content[end_marker_idx..]
+        )
+    } else {
+        let audit_markers = [
+            "## 5. Execution History & Audit Trail",
+            "## 9. Execution History & Audit Trail",
+            "## Execution History & Audit Trail",
+            "## Audit Trail",
+            "## 11. Execution History & Audit Trail",
+        ];
+        let mut insert_pos = None;
+        for marker in audit_markers {
+            if let Some(pos) = content.find(marker) {
+                insert_pos = Some(pos);
+                break;
+            }
+        }
+        if let Some(pos) = insert_pos {
+            format!(
+                "{}\n\n{}\n\n{}",
+                content[..pos].trim_end(),
+                rendered_checkpoint,
+                &content[pos..]
+            )
+        } else {
+            format!("{}\n\n{}\n", content.trim_end(), rendered_checkpoint)
+        }
+    }
+}
+
+fn pending_operation_matches_live_plan(
+    journal: &RunJournalRecord,
+    op_id: &str,
+    current_revision: &str,
+    current_hash: &str,
+) -> bool {
+    let Some(ref pending) = journal.pending_operation else {
+        return false;
+    };
+    if pending.operation_id != op_id
+        || !pending.target_plan_revision.eq_ignore_ascii_case(current_revision)
+        || !pending.target_full_sha256.eq_ignore_ascii_case(current_hash)
+    {
+        return false;
+    }
+    if journal.last_committed_operation_id.is_some() {
+        return pending.pre_plan_revision.eq_ignore_ascii_case(&journal.plan_revision)
+            && pending.pre_full_sha256.eq_ignore_ascii_case(&journal.full_sha256);
+    }
+    true
+}
+
+/// One-Shot CAS Commit: atomically verifies CAS preconditions, assembles optional candidate,
+/// optional audit event, and checkpoint (with pre-commit canonical revision and NO post-commit
+/// file identity embedded in the checkpoint), replaces the plan file under cross-process lock,
+/// re-reads post-commit FileIdentity/SHA-256, and updates the external durable run journal.
+pub fn commit_plan_phase_at(
+    journal_dir: &Path,
+    locks_dir: &Path,
+    repo_root: &Path,
+    rel_path: &str,
+    pinned_target: &PinnedWorkflowTarget,
+    workflow_run_id: &str,
+    operation_id: &str,
+    expected_file_identity: &str,
+    expected_sha256: &str,
+    candidate: Option<&str>,
+    audit_event: Option<(&str, &str, &str, &str)>, // (phase, role_actor, result, notes)
+    checkpoint: &ExecutionCheckpoint,
+) -> Result<CommitPlanPhaseOutcome, String> {
+    let run_id = validate_safe_run_id(workflow_run_id)?.to_string();
+    let op_id = operation_id.trim();
+    if op_id.is_empty() {
+        return Err("commit_plan_phase requires non-empty operation_id".to_string());
+    }
+    if expected_file_identity.trim().is_empty() || expected_sha256.trim().is_empty() {
+        return Err(
+            "commit_plan_phase requires non-empty expected_file_identity and expected_sha256"
+                .to_string(),
+        );
+    }
+
+    let abs_path = validate_plan_path(repo_root, rel_path)?;
+    if !abs_path.exists() || !abs_path.is_file() {
+        return Err(format!("Plan file does not exist: '{rel_path}'"));
+    }
+    let canonical_repo = repo_root
+        .canonicalize()
+        .unwrap_or_else(|_| repo_root.to_path_buf());
+    let pin_repo = PathBuf::from(&pinned_target.repository)
+        .canonicalize()
+        .map_err(|e| format!("Cannot canonicalize pinned repository: {e}"))?;
+    if pin_repo != canonical_repo
+        || pinned_target.plan_path.trim().replace('\\', "/") != rel_path.trim().replace('\\', "/")
+    {
+        return Err("Pinned target repository or plan_path does not match target".to_string());
+    }
+
+    let _lock = acquire_plan_mutation_lock_at(locks_dir, &abs_path)?;
+
+    #[cfg(test)]
+    if let (Ok(sig_path), Ok(rel_signal_path)) = (
+        std::env::var("POVERELLO_TEST_HOLD_LOCK_SIGNAL"),
+        std::env::var("POVERELLO_TEST_HOLD_LOCK_RELEASE"),
+    ) {
+        let _ = std::fs::write(&sig_path, b"locked");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !Path::new(&rel_signal_path).exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    let current_bytes =
+        std::fs::read(&abs_path).map_err(|e| format!("Failed to read plan file: {e}"))?;
+    let current_content = String::from_utf8(current_bytes.clone())
+        .map_err(|e| format!("Plan file is not valid UTF-8: {e}"))?;
+    let current_hash = format!("{:x}", Sha256::digest(&current_bytes));
+    let current_identity = plan_file_identity(&abs_path)?;
+    let current_revision = canonical_plan_revision_from_bytes(&current_bytes)?;
+
+    let expected_logical = RunLogicalIdentity {
+        project_id: pinned_target.project_id.clone(),
+        surface: pinned_target.surface.clone(),
+        repo_root: canonical_repo.to_string_lossy().to_string(),
+        plan_path: rel_path.trim().replace('\\', "/"),
+    };
+
+    let existing_journal = load_run_journal_at(journal_dir, &run_id)?;
+
+    // Idempotency / response-loss check: if this (workflow_run_id, operation_id) is already
+    // committed in the live plan checkpoint, verify consistency and return without re-applying.
+    if let Some(existing_cp) = extract_execution_checkpoint(&current_content) {
+        if existing_cp.workflow_run_id == run_id && existing_cp.operation_id == op_id {
+            if !existing_cp.plan_revision.eq_ignore_ascii_case(&current_revision) {
+                return Err(format!(
+                    "Idempotency check failed closed: checkpoint for run '{}' operation '{}' has revision '{}', but current plan revision is '{}'",
+                    run_id, op_id, existing_cp.plan_revision, current_revision
+                ));
+            }
+            let journal = match existing_journal {
+                Some(mut j) => {
+                    if !logical_identity_matches(&expected_logical, &j.logical_identity) {
+                        return Err(
+                            "Idempotency check failed closed: run journal logical identity mismatch"
+                                .to_string(),
+                        );
+                    }
+                    if j.last_committed_operation_id.as_deref() == Some(op_id) {
+                        if !j.plan_revision.eq_ignore_ascii_case(&current_revision)
+                            || j.file_identity != current_identity
+                            || !j.full_sha256.eq_ignore_ascii_case(&current_hash)
+                        {
+                            return Err(
+                                "Idempotency check failed closed: run journal does not match current plan state"
+                                    .to_string(),
+                            );
+                        }
+                        j
+                    } else if !j.operations.iter().any(|o| o.operation_id == op_id) {
+                        if !pending_operation_matches_live_plan(&j, op_id, &current_revision, &current_hash) {
+                            return Err(format!(
+                                "Idempotency check failed closed: operation '{}' has no matching persisted commit intent in run journal",
+                                op_id
+                            ));
+                        }
+                        // Commit succeeded after persisting pending_operation intent, but crash occurred before finalizing journal.
+                        j.pending_operation = None;
+                        j.last_committed_operation_id = Some(op_id.to_string());
+                        j.plan_revision = current_revision.clone();
+                        j.file_identity = current_identity.clone();
+                        j.full_sha256 = current_hash.clone();
+                        j.identity_continuity_verified = false;
+                        j.operations.push(RunJournalOperation {
+                            operation_id: op_id.to_string(),
+                            plan_revision: current_revision.clone(),
+                            file_identity: current_identity.clone(),
+                            full_sha256: current_hash.clone(),
+                            identity_continuity_verified: false,
+                            recovered_from_missing_journal: true,
+                            recorded_at: chrono::Utc::now().to_rfc3339(),
+                        });
+                        save_run_journal_atomic_at(journal_dir, &j)?;
+                        j
+                    } else {
+                        return Err(format!(
+                            "Idempotency check failed closed: operation '{}' conflicts with journal history",
+                            op_id
+                        ));
+                    }
+                }
+                None => {
+                    return Err(format!(
+                        "Idempotency check failed closed: run journal is missing for run '{}' operation '{}'",
+                        run_id, op_id
+                    ));
+                }
+            };
+            let _ = journal;
+            let details = plan_details(rel_path, abs_path)?;
+            let next_pinned = advance_pinned_workflow_target(pinned_target, &details)?;
+            return Ok(CommitPlanPhaseOutcome {
+                details,
+                pinned_target: next_pinned,
+                workflow_run_id: run_id,
+                operation_id: op_id.to_string(),
+                plan_revision: current_revision,
+                idempotent_replay: true,
+                journal_updated: true,
+            });
+        }
+    }
+
+    // Reject reuse of any past operation_id already recorded in this run's journal history.
+    if let Some(ref j) = existing_journal {
+        if j.operations.iter().any(|o| o.operation_id == op_id) {
+            return Err(format!(
+                "Operation ID '{}' was already committed earlier in run '{}'; cannot reuse past operation_id",
+                op_id, run_id
+            ));
+        }
+    }
+
+    // Standard CAS check before assembling commit (also verify pinned target revision/identity)
+    if !pinned_target
+        .sha256_hash
+        .eq_ignore_ascii_case(&current_revision)
+        || pinned_target.file_identity.as_deref() != Some(current_identity.as_str())
+    {
+        return Err(format!(
+            "Pinned workflow plan '{rel_path}' changed on disk (expected revision {}, got {})",
+            pinned_target.sha256_hash, current_revision
+        ));
+    }
+    if !current_hash.eq_ignore_ascii_case(expected_sha256.trim())
+        || current_identity != expected_file_identity.trim()
+    {
+        return Err(format!(
+            "Compare-and-swap conflict on plan '{rel_path}': expected identity '{}' / sha256 '{}', got '{}' / '{}'",
+            expected_file_identity, expected_sha256, current_identity, current_hash
+        ));
+    }
+
+    // Assemble candidate + audit event + checkpoint (with pre-commit plan_revision, NO post-commit file_identity)
+    let mut assembled_without_cp = match candidate {
+        Some(cand) => cand.to_string(),
+        None => current_content.clone(),
+    };
+    if let Some((phase, role_actor, result, notes)) = audit_event {
+        let now = chrono::Utc::now().to_rfc3339();
+        let row = format!("| {now} | {phase} | {role_actor} | {result} | {notes} |\n");
+        assembled_without_cp = append_audit_trail_row(&assembled_without_cp, &row);
+    }
+
+    let plan_revision = canonical_plan_revision_from_bytes(assembled_without_cp.as_bytes())?;
+    let mut cp_to_save = checkpoint.clone();
+    cp_to_save.workflow_run_id = run_id.clone();
+    cp_to_save.operation_id = op_id.to_string();
+    cp_to_save.plan_revision = plan_revision.clone();
+    cp_to_save.plan_file_identity.clear();
+    if cp_to_save.timestamp.trim().is_empty() {
+        cp_to_save.timestamp = chrono::Utc::now().to_rfc3339();
+    }
+
+    let rendered_checkpoint = render_checkpoint_markdown(&cp_to_save);
+    let final_content =
+        insert_or_replace_checkpoint_section(&assembled_without_cp, &rendered_checkpoint);
+
+    let counter = TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let tmp_path = abs_path.with_extension(format!("tmp.{}.{}", std::process::id(), counter));
+    std::fs::write(&tmp_path, final_content.as_bytes())
+        .map_err(|e| format!("Failed to write staged plan commit: {e}"))?;
+
+    // Pre-commit CAS re-read check under the same cross-process lock
+    let pre_bytes = std::fs::read(&abs_path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_path);
+        format!("Failed to re-read plan before atomic commit: {e}")
+    })?;
+    let pre_hash = format!("{:x}", Sha256::digest(&pre_bytes));
+    let pre_identity = plan_file_identity(&abs_path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_path);
+        e
+    })?;
+    if !pre_hash.eq_ignore_ascii_case(expected_sha256.trim())
+        || pre_identity != expected_file_identity.trim()
+    {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err("Compare-and-swap conflict prior to atomic plan commit".to_string());
+    }
+
+    // Persist commit intent and pre-commit state in the run journal BEFORE atomic plan replacement.
+    let target_full_sha256 = format!("{:x}", Sha256::digest(final_content.as_bytes()));
+    let mut journal = load_run_journal_at(journal_dir, &run_id)?.unwrap_or(RunJournalRecord {
+        schema_version: 1,
+        workflow_run_id: run_id.clone(),
+        logical_identity: expected_logical.clone(),
+        last_committed_operation_id: None,
+        plan_revision: String::new(),
+        file_identity: String::new(),
+        full_sha256: String::new(),
+        identity_continuity_verified: true,
+        pending_operation: None,
+        operations: Vec::new(),
+    });
+    if !logical_identity_matches(&expected_logical, &journal.logical_identity) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err("Run journal logical identity mismatch prior to commit".to_string());
+    }
+    journal.pending_operation = Some(PendingJournalOperation {
+        operation_id: op_id.to_string(),
+        pre_plan_revision: current_revision.clone(),
+        pre_file_identity: pre_identity,
+        pre_full_sha256: pre_hash,
+        target_plan_revision: plan_revision.clone(),
+        target_full_sha256,
+        started_at: chrono::Utc::now().to_rfc3339(),
+    });
+    if let Err(e) = save_run_journal_atomic_at(journal_dir, &journal) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+
+    std::fs::rename(&tmp_path, &abs_path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_path);
+        format!("Failed to atomically commit plan phase: {e}")
+    })?;
+
+    // Re-read post-commit PlanFileDetails under the SAME cross-process lock
+    let details = plan_details(rel_path, abs_path)?;
+    let post_identity = details
+        .file_identity
+        .clone()
+        .ok_or_else(|| "Could not determine post-commit plan file identity".to_string())?;
+    let post_sha256 = details.sha256_hash.clone();
+
+    journal.pending_operation = None;
+    journal.last_committed_operation_id = Some(op_id.to_string());
+    journal.plan_revision = plan_revision.clone();
+    journal.file_identity = post_identity.clone();
+    journal.full_sha256 = post_sha256.clone();
+    journal.identity_continuity_verified = true;
+    journal.operations.push(RunJournalOperation {
+        operation_id: op_id.to_string(),
+        plan_revision: plan_revision.clone(),
+        file_identity: post_identity,
+        full_sha256: post_sha256,
+        identity_continuity_verified: true,
+        recovered_from_missing_journal: false,
+        recorded_at: chrono::Utc::now().to_rfc3339(),
+    });
+    save_run_journal_atomic_at(journal_dir, &journal)?;
+
+    let next_pinned = advance_pinned_workflow_target(pinned_target, &details)?;
+    Ok(CommitPlanPhaseOutcome {
+        details,
+        pinned_target: next_pinned,
+        workflow_run_id: run_id,
+        operation_id: op_id.to_string(),
+        plan_revision,
+        idempotent_replay: false,
+        journal_updated: true,
+    })
+}
+
+/// Verifies a selected plan's checkpoint and durable run journal under cross-process locking,
+/// recovering a missing or lagging journal when the live plan checkpoint is consistent.
+pub fn verify_selected_plan_with_journal_at(
+    journal_dir: &Path,
+    locks_dir: &Path,
+    repo_root: &Path,
+    rel_path: &str,
+    surface: &str,
+    project_id: Option<&str>,
+    expected_run_id: Option<&str>,
+) -> Result<JournalResumptionOutcome, String> {
+    verify_selected_plan_with_journal_mode_at(
+        journal_dir,
+        locks_dir,
+        repo_root,
+        rel_path,
+        surface,
+        project_id,
+        expected_run_id,
+        true,
+    )
+}
+
+/// Read-only verification of a selected plan's checkpoint and durable run journal.
+/// Never writes or mutates the run journal on disk.
+pub fn verify_selected_plan_readonly_with_journal_at(
+    journal_dir: &Path,
+    locks_dir: &Path,
+    repo_root: &Path,
+    rel_path: &str,
+    surface: &str,
+    project_id: Option<&str>,
+    expected_run_id: Option<&str>,
+) -> Result<JournalResumptionOutcome, String> {
+    verify_selected_plan_with_journal_mode_at(
+        journal_dir,
+        locks_dir,
+        repo_root,
+        rel_path,
+        surface,
+        project_id,
+        expected_run_id,
+        false,
+    )
+}
+
+fn verify_selected_plan_with_journal_mode_at(
+    journal_dir: &Path,
+    locks_dir: &Path,
+    repo_root: &Path,
+    rel_path: &str,
+    surface: &str,
+    project_id: Option<&str>,
+    expected_run_id: Option<&str>,
+    allow_journal_recovery: bool,
+) -> Result<JournalResumptionOutcome, String> {
+    let abs_path = validate_plan_path(repo_root, rel_path)?;
+    if !abs_path.exists() || !abs_path.is_file() {
+        return Err(format!("Plan file does not exist: '{rel_path}'"));
+    }
+
+    let _lock = if allow_journal_recovery {
+        acquire_plan_mutation_lock_at(locks_dir, &abs_path)?
+    } else {
+        acquire_existing_plan_lock_at(locks_dir, &abs_path)?
+    };
+
+    let current_bytes =
+        std::fs::read(&abs_path).map_err(|e| format!("Failed to read plan file: {e}"))?;
+    let current_revision = canonical_plan_revision_from_bytes(&current_bytes)?;
+    let details = plan_details(rel_path, abs_path.clone())?;
+    let current_identity = details
+        .file_identity
+        .clone()
+        .ok_or_else(|| "Could not determine current plan file identity".to_string())?;
+    let current_hash = details.sha256_hash.clone();
+
+    let checkpoint = extract_execution_checkpoint(&details.content)
+        .ok_or_else(|| "No execution checkpoint found in selected plan".to_string())?;
+
+    if let Some(exp_run) = expected_run_id {
+        if checkpoint.workflow_run_id != exp_run.trim() {
+            return Err(format!(
+                "Run ID mismatch: expected '{}', checkpoint has '{}'",
+                exp_run.trim(),
+                checkpoint.workflow_run_id
+            ));
+        }
+    }
+
+    let mut preflight = verify_resumption_preflight_internal(
+        repo_root,
+        rel_path,
+        &checkpoint,
+        Some(surface),
+        None,
+        false,
+    )?;
+
+    // For One-Shot CAS checkpoints, `plan_file_identity` is intentionally empty in the checkpoint
+    // and stored in the external durable run journal instead.
+    if checkpoint.plan_file_identity.trim().is_empty() {
+        preflight
+            .reasons
+            .retain(|r| r != "Plan file identity is missing or does not match the current file");
+        preflight.is_resumable = preflight.reasons.is_empty();
+        if preflight.is_resumable {
+            preflight.next_action = checkpoint.next_action.clone();
+        }
+    }
+
+    if !checkpoint.plan_revision.eq_ignore_ascii_case(&current_revision) {
+        preflight.is_resumable = false;
+        preflight
+            .reasons
+            .push("Canonical plan revision does not match checkpoint".to_string());
+    }
+
+    let canonical_repo = repo_root
+        .canonicalize()
+        .unwrap_or_else(|_| repo_root.to_path_buf());
+    let expected_logical = RunLogicalIdentity {
+        project_id: project_id.map(str::to_string),
+        surface: surface.to_string(),
+        repo_root: canonical_repo.to_string_lossy().to_string(),
+        plan_path: rel_path.trim().replace('\\', "/"),
+    };
+
+    let mut identity_continuity_verified = false;
+    let mut journal_recovered = false;
+
+    if !checkpoint.workflow_run_id.trim().is_empty() {
+        match load_run_journal_at(journal_dir, &checkpoint.workflow_run_id)? {
+            Some(mut journal) => {
+                if !logical_identity_matches(&expected_logical, &journal.logical_identity) {
+                    preflight.is_resumable = false;
+                    preflight
+                        .reasons
+                        .push("Run journal logical identity mismatch".to_string());
+                } else if journal.last_committed_operation_id.as_deref()
+                    == Some(checkpoint.operation_id.as_str())
+                    || checkpoint.operation_id.is_empty()
+                {
+                    if !journal.plan_revision.eq_ignore_ascii_case(&current_revision) {
+                        preflight.is_resumable = false;
+                        preflight
+                            .reasons
+                            .push("Run journal plan_revision mismatch with current plan".to_string());
+                    } else if journal.file_identity != current_identity
+                        || !journal.full_sha256.eq_ignore_ascii_case(&current_hash)
+                    {
+                        preflight.is_resumable = false;
+                        preflight.reasons.push(
+                            "Run journal file identity or full SHA-256 mismatch (external modification or replacement detected)"
+                                .to_string(),
+                        );
+                    } else {
+                        identity_continuity_verified = journal.identity_continuity_verified;
+                    }
+                } else if preflight.is_resumable
+                    && !journal
+                        .operations
+                        .iter()
+                        .any(|o| o.operation_id == checkpoint.operation_id)
+                {
+                    if pending_operation_matches_live_plan(
+                        &journal,
+                        &checkpoint.operation_id,
+                        &current_revision,
+                        &current_hash,
+                    ) {
+                        // Plan commit succeeded after persisting pending_operation intent,
+                        // but process terminated before finalizing the journal.
+                        identity_continuity_verified = false;
+                        if allow_journal_recovery {
+                            journal.pending_operation = None;
+                            journal.last_committed_operation_id =
+                                Some(checkpoint.operation_id.clone());
+                            journal.plan_revision = current_revision.clone();
+                            journal.file_identity = current_identity.clone();
+                            journal.full_sha256 = current_hash.clone();
+                            journal.identity_continuity_verified = false;
+                            journal.operations.push(RunJournalOperation {
+                                operation_id: checkpoint.operation_id.clone(),
+                                plan_revision: current_revision.clone(),
+                                file_identity: current_identity,
+                                full_sha256: current_hash,
+                                identity_continuity_verified: false,
+                                recovered_from_missing_journal: true,
+                                recorded_at: chrono::Utc::now().to_rfc3339(),
+                            });
+                            save_run_journal_atomic_at(journal_dir, &journal)?;
+                            journal_recovered = true;
+                        }
+                    } else {
+                        preflight.is_resumable = false;
+                        preflight.reasons.push(
+                            "Run journal has no matching pending commit intent for checkpoint operation_id (possible external modification)"
+                                .to_string(),
+                        );
+                    }
+                } else {
+                    preflight.is_resumable = false;
+                    preflight
+                        .reasons
+                        .push("Run journal operation_id mismatch with checkpoint".to_string());
+                }
+            }
+            None => {
+                preflight.is_resumable = false;
+                preflight.reasons.push(
+                    "Run journal is missing; cannot verify legitimate commit transition"
+                        .to_string(),
+                );
+            }
+        }
+    }
+
+    if !preflight.is_resumable {
+        preflight.next_action = "STOP".to_string();
+    }
+
+    Ok(JournalResumptionOutcome {
+        preflight,
+        details,
+        checkpoint,
+        canonical_plan_revision: current_revision,
+        identity_continuity_verified,
+        journal_recovered,
     })
 }
 
@@ -2717,12 +4088,14 @@ Some description here...
             plan_revision: "abc123hash".to_string(),
             plan_file_identity: "".to_string(),
             workflow_run_id: "run-20261108-01".to_string(),
+            operation_id: String::new(),
             completed_work: vec!["Task 1 finished".to_string(), "Task 2 tested".to_string()],
             modified_files: vec!["src/lib.rs".to_string(), "src/main.rs".to_string()],
             validation: vec!["cargo test PASS".to_string()],
             reviewer: "Codex CLI".to_string(),
             review_result: "PENDING".to_string(),
             unresolved_findings: vec!["None confirmed".to_string()],
+            structured_findings: vec![],
             pending_work: vec!["Independent review".to_string()],
             timestamp: "2026-11-08T04:00:00Z".to_string(),
         };
@@ -2794,12 +4167,14 @@ Some description here...
             plan_revision: String::new(),
             plan_file_identity: String::new(),
             workflow_run_id: "test".into(),
+            operation_id: String::new(),
             completed_work: vec![],
             modified_files: vec![],
             validation: vec![],
             reviewer: "Codex".into(),
             review_result: "PENDING".into(),
             unresolved_findings: vec![],
+            structured_findings: vec![],
             pending_work: vec![],
             timestamp: "now".into(),
         };
@@ -2860,12 +4235,14 @@ Some description here...
             plan_revision: String::new(),
             plan_file_identity: String::new(),
             workflow_run_id: "test".into(),
+            operation_id: String::new(),
             completed_work: vec![],
             modified_files: vec![],
             validation: vec![],
             reviewer: "Codex".into(),
             review_result: "PENDING".into(),
             unresolved_findings: vec![],
+            structured_findings: vec![],
             pending_work: vec![],
             timestamp: "now".into(),
         };
@@ -2926,12 +4303,14 @@ Some description here...
             plan_revision: String::new(),
             plan_file_identity: String::new(),
             workflow_run_id: "run".into(),
+            operation_id: String::new(),
             completed_work: vec![],
             modified_files: vec![],
             validation: vec![],
             reviewer: "Codex".into(),
             review_result: "PENDING".into(),
             unresolved_findings: vec![],
+            structured_findings: vec![],
             pending_work: vec![],
             timestamp: "now".into(),
         };
@@ -3013,12 +4392,14 @@ Some description here...
             plan_revision: cur_hash.clone(),
             plan_file_identity: String::new(),
             workflow_run_id: "run-01".to_string(),
+            operation_id: String::new(),
             completed_work: vec!["Draft created".to_string()],
             modified_files: vec![],
             validation: vec![],
             reviewer: "Codex CLI".to_string(),
             review_result: "PENDING".to_string(),
             unresolved_findings: vec![],
+            structured_findings: vec![],
             pending_work: vec!["Review plan".to_string()],
             timestamp: "2026-11-08T04:05:00Z".to_string(),
         };
@@ -3061,12 +4442,14 @@ Some description here...
             plan_revision: cur_hash.clone(),
             plan_file_identity: String::new(),
             workflow_run_id: "run-01".to_string(),
+            operation_id: String::new(),
             completed_work: vec!["Plan reviewed and approved".to_string()],
             modified_files: vec!["src/lib.rs".to_string()],
             validation: vec!["Tests pending".to_string()],
             reviewer: "Codex CLI".to_string(),
             review_result: "APPROVED".to_string(),
             unresolved_findings: vec![],
+            structured_findings: vec![],
             pending_work: vec!["Write code".to_string()],
             timestamp: "2026-11-08T04:10:00Z".to_string(),
         };
@@ -3139,12 +4522,14 @@ Some description here...
             ),
             plan_file_identity: plan_file_identity(&repo.join(&created.rel_path)).unwrap(),
             workflow_run_id: "run-preflight".to_string(),
+            operation_id: String::new(),
             completed_work: vec![],
             modified_files: vec!["changed_file.txt".to_string()],
             validation: vec![],
             reviewer: "".to_string(),
             review_result: "".to_string(),
             unresolved_findings: vec![],
+            structured_findings: vec![],
             pending_work: vec![],
             timestamp: "2026-11-08T04:15:00Z".to_string(),
         };
@@ -3329,12 +4714,14 @@ Some description here...
             plan_revision: checkpoint_revision_digest(&created.content),
             plan_file_identity: String::new(),
             workflow_run_id: "resume-test".into(),
+            operation_id: String::new(),
             completed_work: vec![],
             modified_files: vec![],
             validation: vec![],
             reviewer: "Codex".into(),
             review_result: "PENDING".into(),
             unresolved_findings: vec![],
+            structured_findings: vec![],
             pending_work: vec![],
             timestamp: "now".into(),
         };
@@ -3951,12 +5338,14 @@ Some description here...
             plan_revision: checkpoint_revision_digest(&p2.content),
             plan_file_identity: p2.file_identity.clone().unwrap(),
             workflow_run_id: "run-p2".into(),
+            operation_id: String::new(),
             completed_work: vec![],
             modified_files: vec![],
             validation: vec![],
             reviewer: "Codex".into(),
             review_result: "PENDING".into(),
             unresolved_findings: vec![],
+            structured_findings: vec![],
             pending_work: vec![],
             timestamp: "now".into(),
         };
@@ -4365,12 +5754,14 @@ Some description here...
             plan_revision: checkpoint_revision_digest(&content),
             plan_file_identity: plan_file_identity(&abs_path).unwrap(),
             workflow_run_id: "selected-plan-resume".to_string(),
+            operation_id: String::new(),
             completed_work: vec![],
             modified_files: vec![],
             validation: vec![],
             reviewer: "codex_self_only".to_string(),
             review_result: "APPROVED".to_string(),
             unresolved_findings: vec![],
+            structured_findings: vec![],
             pending_work: vec!["Continue implementation".to_string()],
             timestamp: "2026-11-23T00:00:00Z".to_string(),
         };
@@ -4389,5 +5780,1069 @@ Some description here...
             .reasons
             .iter()
             .any(|reason| reason.contains("configured Active Plan File")));
+    }
+
+    #[test]
+    fn test_canonical_plan_revision_normalization_and_marker_rules() {
+        let lf = "# Plan\n\nBody text\n";
+        let crlf = "# Plan\r\n\r\nBody text\r\n";
+        let cr = "# Plan\r\rBody text\r";
+        let with_bom = "\u{FEFF}# Plan\r\n\r\nBody text\r\n";
+
+        let d_lf = canonical_plan_revision_from_bytes(lf.as_bytes()).unwrap();
+        assert_eq!(d_lf, canonical_plan_revision_from_bytes(crlf.as_bytes()).unwrap());
+        assert_eq!(d_lf, canonical_plan_revision_from_bytes(cr.as_bytes()).unwrap());
+        assert_eq!(d_lf, canonical_plan_revision_from_bytes(with_bom.as_bytes()).unwrap());
+
+        // Invalid UTF-8 rejected
+        assert!(canonical_plan_revision_from_bytes(&[0xff, 0xfe, 0x00]).is_err());
+
+        // NFC vs NFD are NOT normalized (must remain distinct)
+        let nfc = "# \u{304C}\n"; // が
+        let nfd = "# \u{304B}\u{3099}\n"; // か + ゙
+        assert_ne!(
+            canonical_plan_revision_from_bytes(nfc.as_bytes()).unwrap(),
+            canonical_plan_revision_from_bytes(nfd.as_bytes()).unwrap()
+        );
+
+        // Inline substring marker inside prose must be ignored (not treated as checkpoint)
+        let inline_prose = format!(
+            "# Plan\n\nDo not match inline {} or {} here.\n",
+            CHECKPOINT_START_MARKER, CHECKPOINT_END_MARKER
+        );
+        assert!(find_checkpoint_markers(&inline_prose).is_none());
+
+        // Prefix + suffix around standalone checkpoint block -> joined with \n\n
+        let with_cp = format!(
+            "# Plan\n\n{}\n{}\nStatus: DRAFT\n{}\n\n## Tail\nMore\n",
+            CHECKPOINT_SECTION_HEADER, CHECKPOINT_START_MARKER, CHECKPOINT_END_MARKER
+        );
+        let expected = "# Plan\n\n## Tail\nMore\n";
+        assert_eq!(
+            canonical_plan_revision_from_bytes(with_cp.as_bytes()).unwrap(),
+            canonical_plan_revision_from_bytes(expected.as_bytes()).unwrap()
+        );
+    }
+
+    #[test]
+    fn test_one_shot_cas_commit_idempotency_and_missing_journal_recovery() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        let journal_dir = temp.path().join("journals");
+        let locks_dir = temp.path().join("locks");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let created = create_plan_file(
+            &repo,
+            &CreatePlanRequest {
+                name: "oneshot-cas".into(),
+                folder: None,
+                title: Some("OneShot CAS Plan".into()),
+                set_as_active: Some(false),
+            },
+        )
+        .unwrap();
+
+        let pin = PinnedWorkflowTarget {
+            project_id: Some("proj-oneshot".into()),
+            repository: repo.canonicalize().unwrap().to_string_lossy().to_string(),
+            surface: "codex".into(),
+            slot_id: "proj-oneshot".into(),
+            plan_path: created.rel_path.clone(),
+            sha256_hash: created.sha256_hash.clone(),
+            file_identity: created.file_identity.clone(),
+        };
+
+        let cp = ExecutionCheckpoint {
+            checkpoint_version: 1,
+            workflow: "pov-plan-only".into(),
+            status: "PLAN_DRAFT".into(),
+            last_completed: "DRAFT".into(),
+            next_action: "REVIEW".into(),
+            repository: pin.repository.clone(),
+            active_plan: created.rel_path.clone(),
+            plan_revision: String::new(),
+            plan_file_identity: String::new(),
+            workflow_run_id: "run_oneshot_1".into(),
+            operation_id: "op_1".into(),
+            completed_work: vec!["Initial draft".into()],
+            modified_files: vec![],
+            validation: vec![],
+            reviewer: String::new(),
+            review_result: "PENDING".into(),
+            unresolved_findings: vec![],
+            structured_findings: vec![StructuredFinding {
+                finding_id: "F1".into(),
+                severity: "P1".into(),
+                status: "resolved".into(),
+                summary: "Fixed scope".into(),
+                resolution: Some("Updated section 2".into()),
+            }],
+            pending_work: vec!["Run review".into()],
+            timestamp: "2026-11-23T00:00:00Z".into(),
+        };
+
+        let candidate = "# OneShot CAS Plan\n\n## 1. Scope\nUpdated body.\n\n## 5. Execution History & Audit Trail\n\n| Timestamp | Phase | Actor | Result | Notes |\n|---|---|---|---|---|\n";
+
+        let outcome = commit_plan_phase_at(
+            &journal_dir,
+            &locks_dir,
+            &repo,
+            &created.rel_path,
+            &pin,
+            "run_oneshot_1",
+            "op_1",
+            created.file_identity.as_deref().unwrap(),
+            &created.sha256_hash,
+            Some(candidate),
+            Some(("PLANNING", "codex_session", "DRAFTED", "Initial plan")),
+            &cp,
+        )
+        .unwrap();
+
+        assert!(!outcome.idempotent_replay);
+        assert!(outcome.journal_updated);
+        assert_ne!(outcome.details.sha256_hash, created.sha256_hash);
+
+        // Checkpoint must NOT embed post-commit file identity
+        let extracted_cp = extract_execution_checkpoint(&outcome.details.content).unwrap();
+        assert!(extracted_cp.plan_file_identity.is_empty());
+        assert_eq!(extracted_cp.operation_id, "op_1");
+        assert_eq!(extracted_cp.plan_revision, outcome.plan_revision);
+
+        // Stale CAS with old hash must fail closed
+        let stale_err = commit_plan_phase_at(
+            &journal_dir,
+            &locks_dir,
+            &repo,
+            &created.rel_path,
+            &outcome.pinned_target,
+            "run_oneshot_1",
+            "op_2",
+            created.file_identity.as_deref().unwrap(),
+            &created.sha256_hash,
+            None,
+            None,
+            &cp,
+        )
+        .unwrap_err();
+        assert!(stale_err.contains("Compare-and-swap conflict"));
+
+        // Response-loss / retry with SAME (run_id, op_1) returns idempotent_replay = true
+        let replay = commit_plan_phase_at(
+            &journal_dir,
+            &locks_dir,
+            &repo,
+            &created.rel_path,
+            &pin,
+            "run_oneshot_1",
+            "op_1",
+            created.file_identity.as_deref().unwrap(),
+            &created.sha256_hash,
+            Some(candidate),
+            Some(("PLANNING", "codex_session", "DRAFTED", "Initial plan")),
+            &cp,
+        )
+        .unwrap();
+        assert!(replay.idempotent_replay);
+        assert_eq!(replay.details.sha256_hash, outcome.details.sha256_hash);
+
+        // Normal resumption verifies journal continuity = true
+        let normal_resume = verify_selected_plan_with_journal_at(
+            &journal_dir,
+            &locks_dir,
+            &repo,
+            &created.rel_path,
+            "codex",
+            Some("proj-oneshot"),
+            Some("run_oneshot_1"),
+        )
+        .unwrap();
+        assert!(normal_resume.preflight.is_resumable);
+        assert!(normal_resume.identity_continuity_verified);
+        assert!(!normal_resume.journal_recovered);
+
+        // Fault injection 1: completely missing journal (no persisted commit intent) -> fail closed
+        let saved_journal = load_run_journal_at(&journal_dir, "run_oneshot_1")
+            .unwrap()
+            .unwrap();
+        let jpath = run_journal_path(&journal_dir, "run_oneshot_1").unwrap();
+        std::fs::remove_file(&jpath).unwrap();
+
+        let missing_resume = verify_selected_plan_with_journal_at(
+            &journal_dir,
+            &locks_dir,
+            &repo,
+            &created.rel_path,
+            "codex",
+            Some("proj-oneshot"),
+            Some("run_oneshot_1"),
+        )
+        .unwrap();
+        assert!(!missing_resume.preflight.is_resumable);
+        assert!(!missing_resume.journal_recovered);
+
+        // Fault injection 2: journal has persisted pending_operation intent from pre-rename step
+        // (crash right after atomic rename, before journal finalization) -> recovers cleanly.
+        let mut crash_journal = saved_journal;
+        crash_journal.last_committed_operation_id = None;
+        crash_journal.plan_revision = String::new();
+        crash_journal.file_identity = String::new();
+        crash_journal.full_sha256 = String::new();
+        crash_journal.operations.clear();
+        crash_journal.pending_operation = Some(PendingJournalOperation {
+            operation_id: "op_1".to_string(),
+            pre_plan_revision: created.sha256_hash.clone(),
+            pre_file_identity: created.file_identity.clone().unwrap(),
+            pre_full_sha256: created.sha256_hash.clone(),
+            target_plan_revision: outcome.plan_revision.clone(),
+            target_full_sha256: outcome.details.sha256_hash.clone(),
+            started_at: chrono::Utc::now().to_rfc3339(),
+        });
+        save_run_journal_atomic_at(&journal_dir, &crash_journal).unwrap();
+
+        let recovered_resume = verify_selected_plan_with_journal_at(
+            &journal_dir,
+            &locks_dir,
+            &repo,
+            &created.rel_path,
+            "codex",
+            Some("proj-oneshot"),
+            Some("run_oneshot_1"),
+        )
+        .unwrap();
+        assert!(recovered_resume.preflight.is_resumable);
+        assert!(recovered_resume.journal_recovered);
+        assert!(!recovered_resume.identity_continuity_verified);
+
+        // External edit outside CAS -> fail closed
+        let abs = repo.join(&created.rel_path);
+        let mut tampered = std::fs::read_to_string(&abs).unwrap();
+        tampered.push_str("\n<!-- external tamper -->\n");
+        std::fs::write(&abs, tampered).unwrap();
+
+        let tampered_resume = verify_selected_plan_with_journal_at(
+            &journal_dir,
+            &locks_dir,
+            &repo,
+            &created.rel_path,
+            "codex",
+            Some("proj-oneshot"),
+            Some("run_oneshot_1"),
+        )
+        .unwrap();
+        assert!(!tampered_resume.preflight.is_resumable);
+    }
+
+    #[test]
+    fn test_launch_authorization_is_single_claim_and_target_bound() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        let journal_dir = temp.path().join("journals");
+        let locks_dir = temp.path().join("locks");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let created = create_plan_file(
+            &repo,
+            &CreatePlanRequest {
+                name: "auth-claim".into(),
+                folder: None,
+                title: Some("Auth Claim Plan".into()),
+                set_as_active: Some(false),
+            },
+        )
+        .unwrap();
+        let abs = repo.join(&created.rel_path);
+        let target = RunLogicalIdentity {
+            project_id: Some("proj-auth".into()),
+            surface: "codex".into(),
+            repo_root: repo.canonicalize().unwrap().to_string_lossy().to_string(),
+            plan_path: created.rel_path.clone(),
+        };
+
+        issue_launch_authorization_at(
+            &journal_dir,
+            &locks_dir,
+            &abs,
+            "run_auth_1",
+            "secret_launch_tok",
+            target.clone(),
+        )
+        .unwrap();
+
+        // Wrong token fails closed
+        let wrong_tok = claim_launch_authorization_at(
+            &journal_dir,
+            &locks_dir,
+            &abs,
+            "run_auth_1",
+            "wrong_tok",
+            &target,
+        )
+        .unwrap_err();
+        assert!(wrong_tok.contains("Unauthorized"));
+
+        // Wrong target fails closed
+        let mut other_target = target.clone();
+        other_target.plan_path = ".plan/other.md".into();
+        let wrong_target = claim_launch_authorization_at(
+            &journal_dir,
+            &locks_dir,
+            &abs,
+            "run_auth_1",
+            "secret_launch_tok",
+            &other_target,
+        )
+        .unwrap_err();
+        assert!(wrong_target.contains("Unauthorized"));
+
+        // First legitimate claim succeeds
+        claim_launch_authorization_at(
+            &journal_dir,
+            &locks_dir,
+            &abs,
+            "run_auth_1",
+            "secret_launch_tok",
+            &target,
+        )
+        .unwrap();
+
+        // Second claim by another session fails closed (single-claim)
+        let second_claim = claim_launch_authorization_at(
+            &journal_dir,
+            &locks_dir,
+            &abs,
+            "run_auth_1",
+            "secret_launch_tok",
+            &target,
+        )
+        .unwrap_err();
+        assert!(second_claim.contains("already claimed"));
+
+        // Separate single-use resume authorization succeeds once even after launch was claimed
+        issue_resume_authorization_at(
+            &journal_dir,
+            &locks_dir,
+            &abs,
+            "run_auth_1",
+            "secret_resume_tok",
+            target.clone(),
+        )
+        .unwrap();
+        claim_resume_authorization_at(
+            &journal_dir,
+            &locks_dir,
+            &abs,
+            "run_auth_1",
+            "secret_resume_tok",
+            &target,
+        )
+        .unwrap();
+        let second_resume = claim_resume_authorization_at(
+            &journal_dir,
+            &locks_dir,
+            &abs,
+            "run_auth_1",
+            "secret_resume_tok",
+            &target,
+        )
+        .unwrap_err();
+        assert!(second_resume.contains("already claimed"));
+    }
+
+    #[test]
+    fn test_lagging_journal_recovery_past_op_reuse_and_readonly_verify() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        let journal_dir = temp.path().join("journals");
+        let locks_dir = temp.path().join("locks");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let created = create_plan_file(
+            &repo,
+            &CreatePlanRequest {
+                name: "lagging-journal".into(),
+                folder: None,
+                title: Some("Lagging Journal Plan".into()),
+                set_as_active: Some(false),
+            },
+        )
+        .unwrap();
+
+        let pin = PinnedWorkflowTarget {
+            project_id: Some("proj-lag".into()),
+            repository: repo.canonicalize().unwrap().to_string_lossy().to_string(),
+            surface: "codex".into(),
+            slot_id: "proj-lag".into(),
+            plan_path: created.rel_path.clone(),
+            sha256_hash: created.sha256_hash.clone(),
+            file_identity: created.file_identity.clone(),
+        };
+
+        let make_cp = |op: &str, status: &str| ExecutionCheckpoint {
+            checkpoint_version: 1,
+            workflow: "pov-plan-only".into(),
+            status: status.into(),
+            last_completed: op.into(),
+            next_action: "REVIEW".into(),
+            repository: pin.repository.clone(),
+            active_plan: created.rel_path.clone(),
+            plan_revision: String::new(),
+            plan_file_identity: String::new(),
+            workflow_run_id: "run_lag_1".into(),
+            operation_id: op.into(),
+            completed_work: vec![],
+            modified_files: vec![],
+            validation: vec![],
+            reviewer: String::new(),
+            review_result: "PENDING".into(),
+            unresolved_findings: vec![],
+            structured_findings: vec![],
+            pending_work: vec![],
+            timestamp: "2026-11-23T00:00:00Z".into(),
+        };
+
+        let out1 = commit_plan_phase_at(
+            &journal_dir,
+            &locks_dir,
+            &repo,
+            &created.rel_path,
+            &pin,
+            "run_lag_1",
+            "op_1",
+            created.file_identity.as_deref().unwrap(),
+            &created.sha256_hash,
+            Some("# Lagging Journal Plan\n\n## 1. Body\nPhase 1\n\n## 5. Execution History & Audit Trail\n\n| Timestamp | Phase | Actor | Result | Notes |\n|---|---|---|---|---|\n"),
+            Some(("P1", "codex_session", "OK", "Op 1")),
+            &make_cp("op_1", "PHASE_1"),
+        )
+        .unwrap();
+
+        let journal_after_op1 = load_run_journal_at(&journal_dir, "run_lag_1").unwrap().unwrap();
+
+        let out2 = commit_plan_phase_at(
+            &journal_dir,
+            &locks_dir,
+            &repo,
+            &created.rel_path,
+            &out1.pinned_target,
+            "run_lag_1",
+            "op_2",
+            out1.details.file_identity.as_deref().unwrap(),
+            &out1.details.sha256_hash,
+            None,
+            Some(("P2", "codex_session", "OK", "Op 2")),
+            &make_cp("op_2", "PHASE_2"),
+        )
+        .unwrap();
+
+        // 0a. Read-only verify on a fresh locks_dir (no lock file initialized yet) MUST fail closed
+        // AND must NOT create lock dir or lock files.
+        let fresh_locks_dir = temp.path().join("fresh_locks_should_not_exist");
+        let ro_fresh_err = verify_selected_plan_readonly_with_journal_at(
+            &journal_dir,
+            &fresh_locks_dir,
+            &repo,
+            &created.rel_path,
+            "codex",
+            Some("proj-lag"),
+            Some("run_lag_1"),
+        )
+        .unwrap_err();
+        assert!(ro_fresh_err.contains("Cross-process plan lock does not exist"));
+        assert!(!fresh_locks_dir.exists());
+
+        // 0b. Negative test: external edit writes a self-consistent checkpoint with an unknown
+        // operation_id ("op_external_unknown") while journal has NO pending_operation intent -> fail closed.
+        let op2_bytes = std::fs::read(repo.join(&created.rel_path)).unwrap();
+        let ext_body = "# Lagging Journal Plan\n\n## 1. Body\nExternally replaced";
+        let ext_rev = canonical_plan_revision_from_bytes(ext_body.as_bytes()).unwrap();
+        let mut ext_cp = make_cp("op_external_unknown", "PHASE_EXTERNAL");
+        ext_cp.plan_revision = ext_rev;
+        let ext_content =
+            insert_or_replace_checkpoint_section(ext_body, &render_checkpoint_markdown(&ext_cp));
+        std::fs::write(repo.join(&created.rel_path), ext_content.as_bytes()).unwrap();
+        save_run_journal_atomic_at(&journal_dir, &journal_after_op1).unwrap();
+
+        let ext_ro = verify_selected_plan_readonly_with_journal_at(
+            &journal_dir,
+            &locks_dir,
+            &repo,
+            &created.rel_path,
+            "codex",
+            Some("proj-lag"),
+            Some("run_lag_1"),
+        )
+        .unwrap();
+        assert!(!ext_ro.preflight.is_resumable);
+        assert!(ext_ro
+            .preflight
+            .reasons
+            .iter()
+            .any(|r| r.contains("no matching pending commit intent")));
+
+        let ext_commit_err = commit_plan_phase_at(
+            &journal_dir,
+            &locks_dir,
+            &repo,
+            &created.rel_path,
+            &out1.pinned_target,
+            "run_lag_1",
+            "op_external_unknown",
+            out1.details.file_identity.as_deref().unwrap(),
+            &out1.details.sha256_hash,
+            None,
+            None,
+            &ext_cp,
+        )
+        .unwrap_err();
+        assert!(ext_commit_err.contains("no matching persisted commit intent"));
+
+        // Restore op_2 plan file and simulate crash right after op_2 atomic rename,
+        // before op_2 journal finalization: journal is at op_1 with pending_operation for op_2.
+        std::fs::write(repo.join(&created.rel_path), &op2_bytes).unwrap();
+        let mut crash_journal = journal_after_op1;
+        crash_journal.pending_operation = Some(PendingJournalOperation {
+            operation_id: "op_2".to_string(),
+            pre_plan_revision: out1.plan_revision.clone(),
+            pre_file_identity: out1.details.file_identity.clone().unwrap(),
+            pre_full_sha256: out1.details.sha256_hash.clone(),
+            target_plan_revision: out2.plan_revision.clone(),
+            target_full_sha256: out2.details.sha256_hash.clone(),
+            started_at: chrono::Utc::now().to_rfc3339(),
+        });
+        save_run_journal_atomic_at(&journal_dir, &crash_journal).unwrap();
+
+        // 1. Read-only verification must succeed WITHOUT mutating the lagging journal on disk.
+        let ro_verify = verify_selected_plan_readonly_with_journal_at(
+            &journal_dir,
+            &locks_dir,
+            &repo,
+            &created.rel_path,
+            "codex",
+            Some("proj-lag"),
+            Some("run_lag_1"),
+        )
+        .unwrap();
+        assert!(ro_verify.preflight.is_resumable, "{:?}", ro_verify.preflight.reasons);
+        assert!(!ro_verify.journal_recovered);
+        assert!(!ro_verify.identity_continuity_verified);
+        let still_lagging = load_run_journal_at(&journal_dir, "run_lag_1").unwrap().unwrap();
+        assert_eq!(still_lagging.last_committed_operation_id.as_deref(), Some("op_1"));
+
+        // 2. Retrying op_2 (response loss + lagging journal) recovers journal without re-applying.
+        let replay2 = commit_plan_phase_at(
+            &journal_dir,
+            &locks_dir,
+            &repo,
+            &created.rel_path,
+            &out1.pinned_target,
+            "run_lag_1",
+            "op_2",
+            out1.details.file_identity.as_deref().unwrap(),
+            &out1.details.sha256_hash,
+            None,
+            Some(("P2", "codex_session", "OK", "Op 2")),
+            &make_cp("op_2", "PHASE_2"),
+        )
+        .unwrap();
+        assert!(replay2.idempotent_replay);
+        assert_eq!(replay2.details.sha256_hash, out2.details.sha256_hash);
+        let recovered_j = load_run_journal_at(&journal_dir, "run_lag_1").unwrap().unwrap();
+        assert_eq!(recovered_j.last_committed_operation_id.as_deref(), Some("op_2"));
+        assert!(!recovered_j.identity_continuity_verified);
+        assert_eq!(recovered_j.operations.len(), 2);
+
+        // 3. Reusing past operation_id "op_1" after op_2 is committed must fail closed.
+        let reuse_err = commit_plan_phase_at(
+            &journal_dir,
+            &locks_dir,
+            &repo,
+            &created.rel_path,
+            &replay2.pinned_target,
+            "run_lag_1",
+            "op_1",
+            replay2.details.file_identity.as_deref().unwrap(),
+            &replay2.details.sha256_hash,
+            None,
+            Some(("P1_DUP", "codex_session", "OK", "Duplicate op_1")),
+            &make_cp("op_1", "PHASE_1_DUP"),
+        )
+        .unwrap_err();
+        assert!(reuse_err.contains("cannot reuse past operation_id"));
+        let final_j = load_run_journal_at(&journal_dir, "run_lag_1").unwrap().unwrap();
+        assert_eq!(final_j.operations.len(), 2);
+    }
+
+    #[test]
+    fn test_lock_race_child_helper() {
+        let Ok(args_path) = std::env::var("POVERELLO_LOCK_RACE_ARGS") else {
+            return;
+        };
+        let raw = std::fs::read_to_string(&args_path).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let journal_dir = PathBuf::from(v["journal_dir"].as_str().unwrap());
+        let locks_dir = PathBuf::from(v["locks_dir"].as_str().unwrap());
+        let repo = PathBuf::from(v["repo"].as_str().unwrap());
+        let rel_path = v["rel_path"].as_str().unwrap();
+        let pin: PinnedWorkflowTarget =
+            serde_json::from_value(v["pinned_target"].clone()).unwrap();
+        let expected_identity = v["expected_identity"].as_str().unwrap();
+        let expected_sha256 = v["expected_sha256"].as_str().unwrap();
+
+        let cp2 = ExecutionCheckpoint {
+            checkpoint_version: 1,
+            workflow: "pov-plan-only".into(),
+            status: "PHASE_2".into(),
+            last_completed: "op_2".into(),
+            next_action: "REVIEW".into(),
+            repository: pin.repository.clone(),
+            active_plan: rel_path.to_string(),
+            plan_revision: String::new(),
+            plan_file_identity: String::new(),
+            workflow_run_id: "run_race_1".into(),
+            operation_id: "op_2".into(),
+            completed_work: vec![],
+            modified_files: vec![],
+            validation: vec![],
+            reviewer: String::new(),
+            review_result: "PENDING".into(),
+            unresolved_findings: vec![],
+            structured_findings: vec![],
+            pending_work: vec![],
+            timestamp: "2026-11-24T00:00:00Z".into(),
+        };
+
+        let out = commit_plan_phase_at(
+            &journal_dir,
+            &locks_dir,
+            &repo,
+            rel_path,
+            &pin,
+            "run_race_1",
+            "op_2",
+            expected_identity,
+            expected_sha256,
+            None,
+            Some(("P2", "codex_session", "OK", "Child process commit")),
+            &cp2,
+        )
+        .unwrap();
+        assert_eq!(out.operation_id, "op_2");
+    }
+
+    #[test]
+    fn test_readonly_verify_without_lock_fails_closed_and_cross_process_writer_race() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        let journal_dir = temp.path().join("journals");
+        let init_locks_dir = temp.path().join("init_locks");
+        let race_locks_dir = temp.path().join("Poverello").join("plan-locks");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+
+        let created = create_plan_file(
+            &repo,
+            &CreatePlanRequest {
+                name: "lock-race".into(),
+                folder: None,
+                title: Some("Lock Race Plan".into()),
+                set_as_active: Some(false),
+            },
+        )
+        .unwrap();
+
+        let pin = PinnedWorkflowTarget {
+            project_id: Some("proj-race".into()),
+            repository: repo.canonicalize().unwrap().to_string_lossy().to_string(),
+            surface: "codex".into(),
+            slot_id: "proj-race".into(),
+            plan_path: created.rel_path.clone(),
+            sha256_hash: created.sha256_hash.clone(),
+            file_identity: created.file_identity.clone(),
+        };
+
+        let cp1 = ExecutionCheckpoint {
+            checkpoint_version: 1,
+            workflow: "pov-plan-only".into(),
+            status: "PHASE_1".into(),
+            last_completed: "op_1".into(),
+            next_action: "REVIEW".into(),
+            repository: pin.repository.clone(),
+            active_plan: created.rel_path.clone(),
+            plan_revision: String::new(),
+            plan_file_identity: String::new(),
+            workflow_run_id: "run_race_1".into(),
+            operation_id: "op_1".into(),
+            completed_work: vec![],
+            modified_files: vec![],
+            validation: vec![],
+            reviewer: String::new(),
+            review_result: "PENDING".into(),
+            unresolved_findings: vec![],
+            structured_findings: vec![],
+            pending_work: vec![],
+            timestamp: "2026-11-24T00:00:00Z".into(),
+        };
+
+        let out1 = commit_plan_phase_at(
+            &journal_dir,
+            &init_locks_dir,
+            &repo,
+            &created.rel_path,
+            &pin,
+            "run_race_1",
+            "op_1",
+            created.file_identity.as_deref().unwrap(),
+            &created.sha256_hash,
+            Some("# Lock Race Plan\n\n## 1. Body\nPhase 1\n\n## 5. Execution History & Audit Trail\n\n| Timestamp | Phase | Actor | Result | Notes |\n|---|---|---|---|---|\n"),
+            Some(("P1", "codex_session", "OK", "Op 1")),
+            &cp1,
+        )
+        .unwrap();
+
+        // 1. Before any writer initializes race_locks_dir, read-only verify MUST fail closed
+        // and must NOT create race_locks_dir.
+        assert!(!race_locks_dir.exists());
+        let pre_err = verify_selected_plan_readonly_with_journal_at(
+            &journal_dir,
+            &race_locks_dir,
+            &repo,
+            &created.rel_path,
+            "codex",
+            Some("proj-race"),
+            Some("run_race_1"),
+        )
+        .unwrap_err();
+        assert!(pre_err.contains("Cross-process plan lock does not exist"));
+        assert!(!race_locks_dir.exists());
+
+        // 2. Spawn a separate OS process that starts from race_locks_dir (no lock file),
+        // acquires the lock, signals lock_acquired_path, and pauses until release_path exists.
+        let args_path = temp.path().join("child_args.json");
+        let lock_acquired_path = temp.path().join("child_lock_acquired");
+        let release_path = temp.path().join("release_child");
+        let payload = serde_json::json!({
+            "journal_dir": journal_dir.to_string_lossy(),
+            "locks_dir": race_locks_dir.to_string_lossy(),
+            "repo": repo.to_string_lossy(),
+            "rel_path": created.rel_path,
+            "pinned_target": out1.pinned_target,
+            "expected_identity": out1.details.file_identity.as_deref().unwrap(),
+            "expected_sha256": out1.details.sha256_hash,
+            "lock_acquired_path": lock_acquired_path.to_string_lossy(),
+            "release_path": release_path.to_string_lossy(),
+        });
+        std::fs::write(&args_path, serde_json::to_vec(&payload).unwrap()).unwrap();
+
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("plan_manager::tests::test_lock_race_child_helper")
+            .env("POVERELLO_LOCK_RACE_ARGS", &args_path)
+            .env("POVERELLO_TEST_HOLD_LOCK_SIGNAL", &lock_acquired_path)
+            .env("POVERELLO_TEST_HOLD_LOCK_RELEASE", &release_path)
+            .spawn()
+            .unwrap();
+
+        let acquire_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !lock_acquired_path.exists() && std::time::Instant::now() < acquire_deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(lock_acquired_path.exists(), "Child never acquired lock");
+
+        // Verify the file-based Codex helper blocks on the exact same Rust lock file.
+        let python_acquired = temp.path().join("python_lock_acquired");
+        let python_release = temp.path().join("python_lock_release");
+        let helper_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources/codex-skills/pov-plan-only/scripts/plan_cas_helper.py");
+        let python_code = "import importlib.util, os, pathlib, sys, time; p=sys.argv[1]; spec=importlib.util.spec_from_file_location('h',sys.argv[2]); h=importlib.util.module_from_spec(spec); spec.loader.exec_module(h); ctx=h.plan_mutation_lock(p); ctx.__enter__(); pathlib.Path(sys.argv[3]).touch(); pathlib.Path(sys.argv[4]).touch(); ctx.__exit__(None,None,None)";
+        let mut python_child = std::process::Command::new("python")
+            .arg("-c")
+            .arg(python_code)
+            .arg(repo.join(&created.rel_path))
+            .arg(&helper_path)
+            .arg(&python_acquired)
+            .arg(&python_release)
+            .env("POVERELLO_LOCKS_DIR", &race_locks_dir)
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!python_acquired.exists(), "Python helper bypassed Rust-held plan lock");
+
+        // Launch read-only verify while the child OS process holds the exclusive file lock
+        // inside commit_plan_phase_at; synchronize at the exact lock_file.lock() attempt boundary.
+        let (attempt_tx, attempt_rx) = std::sync::mpsc::channel();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let j_clone = journal_dir.clone();
+        let l_clone = race_locks_dir.clone();
+        let r_clone = repo.clone();
+        let rel_clone = created.rel_path.clone();
+        std::thread::spawn(move || {
+            TEST_EXISTING_LOCK_ATTEMPT_TX.with(|cell| {
+                *cell.borrow_mut() = Some(attempt_tx);
+            });
+            let res = verify_selected_plan_readonly_with_journal_at(
+                &j_clone,
+                &l_clone,
+                &r_clone,
+                &rel_clone,
+                "codex",
+                Some("proj-race"),
+                Some("run_race_1"),
+            );
+            let _ = tx.send(res);
+        });
+
+        attempt_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("Verifier thread never reached lock_file.lock()");
+
+        // Verifier must remain blocked on the cross-process lock until the child finishes op_2 and releases it.
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_millis(200)).is_err(),
+            "Read-only verify completed while child process still held the exclusive lock"
+        );
+
+        std::fs::write(&release_path, b"go").unwrap();
+        let status = child.wait().unwrap();
+        assert!(status.success(), "Child writer process failed");
+        let python_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !python_acquired.exists() && std::time::Instant::now() < python_deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(python_acquired.exists(), "Python helper did not acquire the Rust lock after release");
+        let _ = python_child.wait();
+
+        let res = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("Read-only verify did not complete after child released lock")
+            .unwrap();
+        assert!(res.preflight.is_resumable, "{:?}", res.preflight.reasons);
+        assert!(res.identity_continuity_verified);
+        assert_eq!(res.checkpoint.operation_id, "op_2");
+    }
+
+    #[test]
+    fn test_sync_repo_active_plan_mirror_preserves_fields_and_rejects_external_edits() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        let locks_dir = temp.path().join("locks");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+
+        let p1 = create_plan_file(
+            &repo,
+            &CreatePlanRequest {
+                name: "v0.3.0".into(),
+                folder: None,
+                title: Some("V0.3.0".into()),
+                set_as_active: Some(false),
+            },
+        )
+        .unwrap();
+        let p2 = create_plan_file(
+            &repo,
+            &CreatePlanRequest {
+                name: "v0.5.0".into(),
+                folder: None,
+                title: Some("V0.5.0".into()),
+                set_as_active: Some(false),
+            },
+        )
+        .unwrap();
+
+        let initial_json = serde_json::json!({
+            "active_plan_path": p1.rel_path,
+            "last_updated_unix": 1000,
+            "custom_extra": "preserve-me",
+            "role_assignments": {
+                "codex": { "planner_id": "codex_session", "reviser_id": "codex_session" }
+            },
+            "surfaces": {
+                "antigravity": {
+                    "active_slot_id": "primary",
+                    "active_plan_path": p1.rel_path,
+                    "slots": { "primary": p1.rel_path }
+                },
+                "codex": {
+                    "active_slot_id": "primary",
+                    "active_plan_path": p1.rel_path,
+                    "slots": { "primary": p1.rel_path, "secondary": p2.rel_path },
+                    "surface_extra": 42
+                }
+            }
+        });
+        std::fs::write(
+            repo.join(".plan").join(".active-plan.json"),
+            serde_json::to_vec_pretty(&initial_json).unwrap(),
+        )
+        .unwrap();
+
+        let synced_sha = sync_repo_active_plan_mirror_at(
+            &locks_dir,
+            &repo,
+            "codex",
+            Some(&p2.rel_path),
+            "proj_asr",
+            None,
+        )
+        .unwrap()
+        .unwrap();
+
+        let updated: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(repo.join(".plan").join(".active-plan.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(updated["custom_extra"], "preserve-me");
+        assert_eq!(
+            updated["surfaces"]["antigravity"]["active_plan_path"],
+            p1.rel_path
+        );
+        assert_eq!(
+            updated["surfaces"]["codex"]["active_plan_path"],
+            p2.rel_path
+        );
+        assert_eq!(updated["surfaces"]["codex"]["surface_extra"], 42);
+        assert_eq!(updated["surfaces"]["codex"]["project_id"], "proj_asr");
+
+        let mut tampered = updated.clone();
+        tampered["surfaces"]["codex"]["active_plan_path"] = serde_json::json!(p1.rel_path);
+        std::fs::write(
+            repo.join(".plan").join(".active-plan.json"),
+            serde_json::to_vec_pretty(&tampered).unwrap(),
+        )
+        .unwrap();
+        let ext_err = sync_repo_active_plan_mirror_at(
+            &locks_dir,
+            &repo,
+            "codex",
+            Some(&p2.rel_path),
+            "proj_asr",
+            Some(&synced_sha),
+        )
+        .unwrap_err();
+        assert!(ext_err.contains("External modification detected"));
+
+        sync_repo_active_plan_mirror_at(&locks_dir, &repo, "codex", None, "proj_asr", None)
+            .unwrap();
+        let cleared: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(repo.join(".plan").join(".active-plan.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(cleared["surfaces"]["codex"]["active_plan_path"].is_null());
+        assert!(cleared["surfaces"]["codex"]["active_slot_id"].is_null());
+        assert_eq!(
+            cleared["surfaces"]["antigravity"]["active_plan_path"],
+            p1.rel_path
+        );
+    }
+
+    #[test]
+    fn test_sync_repo_active_plan_mirror_keeps_repositories_and_surfaces_isolated() {
+        let temp = tempfile::tempdir().unwrap();
+        let locks_dir = temp.path().join("locks");
+        let asr_repo = temp.path().join("ASR-Composer");
+        let pov_repo = temp.path().join("poverello-coding-tools");
+        std::fs::create_dir_all(asr_repo.join(".git")).unwrap();
+        std::fs::create_dir_all(pov_repo.join(".git")).unwrap();
+
+        let asr_old = create_plan_file(
+            &asr_repo,
+            &CreatePlanRequest {
+                name: "v0.3.0".into(),
+                folder: None,
+                title: None,
+                set_as_active: Some(false),
+            },
+        )
+        .unwrap();
+        let asr_current = create_plan_file(
+            &asr_repo,
+            &CreatePlanRequest {
+                name: "v0.5.0".into(),
+                folder: None,
+                title: None,
+                set_as_active: Some(false),
+            },
+        )
+        .unwrap();
+        let pov_current = create_plan_file(
+            &pov_repo,
+            &CreatePlanRequest {
+                name: "V0.28.3".into(),
+                folder: None,
+                title: None,
+                set_as_active: Some(false),
+            },
+        )
+        .unwrap();
+
+        let asr_initial = serde_json::json!({
+            "active_plan_path": asr_old.rel_path,
+            "last_updated_unix": 1000,
+            "role_assignments": {},
+            "unknown_top_level": { "keep": true },
+            "surfaces": {
+                "antigravity": {
+                    "active_slot_id": "primary",
+                    "active_plan_path": asr_old.rel_path,
+                    "slots": { "primary": asr_old.rel_path },
+                    "unknown_surface": "keep"
+                },
+                "codex": {
+                    "active_slot_id": "primary",
+                    "active_plan_path": asr_old.rel_path,
+                    "slots": { "primary": asr_old.rel_path }
+                }
+            }
+        });
+        std::fs::write(
+            asr_repo.join(".plan").join(".active-plan.json"),
+            serde_json::to_vec_pretty(&asr_initial).unwrap(),
+        )
+        .unwrap();
+
+        sync_repo_active_plan_mirror_at(
+            &locks_dir,
+            &asr_repo,
+            "codex",
+            Some(&asr_current.rel_path),
+            "proj_asr",
+            None,
+        )
+        .unwrap();
+        sync_repo_active_plan_mirror_at(
+            &locks_dir,
+            &pov_repo,
+            "codex",
+            Some(&pov_current.rel_path),
+            "proj_pov",
+            None,
+        )
+        .unwrap();
+
+        let pov_before_asr_clear =
+            std::fs::read(pov_repo.join(".plan").join(".active-plan.json")).unwrap();
+        sync_repo_active_plan_mirror_at(
+            &locks_dir,
+            &asr_repo,
+            "codex",
+            None,
+            "proj_asr",
+            None,
+        )
+        .unwrap();
+
+        let asr_after: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(asr_repo.join(".plan").join(".active-plan.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(asr_after["surfaces"]["codex"]["active_plan_path"].is_null());
+        assert_eq!(
+            asr_after["surfaces"]["antigravity"]["active_plan_path"],
+            asr_old.rel_path
+        );
+        assert_eq!(asr_after["surfaces"]["antigravity"]["unknown_surface"], "keep");
+        assert_eq!(asr_after["unknown_top_level"]["keep"], true);
+        assert_eq!(
+            std::fs::read(pov_repo.join(".plan").join(".active-plan.json")).unwrap(),
+            pov_before_asr_clear,
+            "updating or clearing ASR must not modify Poverello's mirror"
+        );
     }
 }

@@ -15,6 +15,7 @@ const POV_BUILD_REVIEW_OPENAI_YAML: &str = include_str!("../resources/codex-skil
 const POV_FULL_CYCLE_SKILL_MD: &str = include_str!("../resources/codex-skills/pov-full-cycle/SKILL.md");
 const POV_FULL_CYCLE_OPENAI_YAML: &str = include_str!("../resources/codex-skills/pov-full-cycle/agents/openai.yaml");
 const CODEX_REVIEW_DISPATCHER_PS1: &str = include_str!("../resources/codex-skills/pov-plan-only/scripts/codex-review-dispatcher.ps1");
+const POV_PLAN_ONLY_CAS_HELPER_PY: &str = include_str!("../resources/codex-skills/pov-plan-only/scripts/plan_cas_helper.py");
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum CodexSkillState {
@@ -65,6 +66,38 @@ pub struct CodexSkillQuarantineMigrationResult {
     pub failures: Vec<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CodexSkillRepairFile {
+    pub relative_path: String,
+    pub action: String,
+    pub installed_sha256: Option<String>,
+    pub template_sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CodexSkillRepairExtra {
+    pub relative_path: String,
+    pub is_directory: bool,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CodexSkillRepairPlan {
+    pub skill_name: String,
+    pub skill_path: String,
+    pub plan_sha256: String,
+    pub files: Vec<CodexSkillRepairFile>,
+    pub unmanaged_entries: Vec<CodexSkillRepairExtra>,
+    pub backup_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CodexSkillRepairResult {
+    pub skill: CodexSkillItemInfo,
+    pub backup_path: String,
+    pub removed_entries: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkillFileManifest {
     pub relative_path: String,
@@ -78,6 +111,8 @@ pub struct SkillTransactionJournal {
     pub backup_dir: String,
     pub started_at: String,
     pub files_replaced: Vec<String>,
+    #[serde(default)]
+    pub rollback_expected_sha256: HashMap<String, Option<String>>,
     pub completed: bool,
 }
 
@@ -88,6 +123,35 @@ pub fn compute_sha256(content: &[u8]) -> String {
 }
 
 static TEST_HISTORICAL_MANIFESTS: std::sync::Mutex<Option<HashMap<String, Vec<Vec<SkillFileManifest>>>>> = std::sync::Mutex::new(None);
+static CODEX_SKILL_REPAIR_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+struct CodexSkillRepairFileLock(std::fs::File);
+
+impl CodexSkillRepairFileLock {
+    fn acquire(path: PathBuf) -> Result<Self, String> {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .read(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(|error| format!("Cannot open skill mutation lock {}: {error}", path.display()))?;
+        file.try_lock().map_err(|error| {
+            format!("Another process is modifying this skill; retry after it finishes: {error}")
+        })?;
+        Ok(Self(file))
+    }
+}
+
+fn acquire_skill_mutation_lock(skills_dir: &Path, skill_name: &str) -> Result<CodexSkillRepairFileLock, String> {
+    if !SKILL_NAMES.contains(&skill_name) {
+        return Err(format!("Unknown managed Codex skill: {skill_name}"));
+    }
+    validate_no_reparse_components(skills_dir)?;
+    let updates_dir = get_backups_dir(skills_dir);
+    create_dir_all_checked(&updates_dir)?;
+    CodexSkillRepairFileLock::acquire(updates_dir.join(format!(".{skill_name}.mutation.lock")))
+}
 
 pub fn set_test_historical_manifests(manifests: Option<HashMap<String, Vec<Vec<SkillFileManifest>>>>) {
     let mut guard = TEST_HISTORICAL_MANIFESTS.lock().unwrap();
@@ -136,6 +200,29 @@ pub fn get_known_historical_manifests(skill_name: &str) -> Vec<Vec<SkillFileMani
                     relative_path: "scripts/codex-review-dispatcher.ps1".to_string(),
                     content: String::new(),
                     sha256: "ef8a38731bc26bcf0c8a14d5d54d2fbcba9f0cf94ede6b5e13f6c3d765f487b8".to_string(),
+                },
+            ],
+            // v0.28.3 Phase L file-based 4-file manifest
+            vec![
+                SkillFileManifest {
+                    relative_path: "SKILL.md".to_string(),
+                    content: String::new(),
+                    sha256: "e588a257158f8a7339e5e20fe9b81fe81e77d7c06620212d85c709db6bec9a02".to_string(),
+                },
+                SkillFileManifest {
+                    relative_path: "agents/openai.yaml".to_string(),
+                    content: String::new(),
+                    sha256: "fc619bc1dad7e8b44d4d2da80c618b7876ba09841993d2b7fec405055ef372ed".to_string(),
+                },
+                SkillFileManifest {
+                    relative_path: "scripts/codex-review-dispatcher.ps1".to_string(),
+                    content: String::new(),
+                    sha256: "ef8a38731bc26bcf0c8a14d5d54d2fbcba9f0cf94ede6b5e13f6c3d765f487b8".to_string(),
+                },
+                SkillFileManifest {
+                    relative_path: "scripts/plan_cas_helper.py".to_string(),
+                    content: String::new(),
+                    sha256: "1b9c175364301ec65f23c19d9e10956cfd88408d88a94cc316e62af2853e5a71".to_string(),
                 },
             ],
             // v0.26.2 §13 official historical release manifest
@@ -350,6 +437,11 @@ pub fn get_template_manifest(skill_name: &str) -> Result<Vec<SkillFileManifest>,
                 content: CODEX_REVIEW_DISPATCHER_PS1.to_string(),
                 sha256: compute_sha256(CODEX_REVIEW_DISPATCHER_PS1.as_bytes()),
             },
+            SkillFileManifest {
+                relative_path: "scripts/plan_cas_helper.py".to_string(),
+                content: POV_PLAN_ONLY_CAS_HELPER_PY.to_string(),
+                sha256: compute_sha256(POV_PLAN_ONLY_CAS_HELPER_PY.as_bytes()),
+            },
         ]),
         "pov-build-review" => Ok(vec![
             SkillFileManifest {
@@ -366,6 +458,11 @@ pub fn get_template_manifest(skill_name: &str) -> Result<Vec<SkillFileManifest>,
                 relative_path: "scripts/codex-review-dispatcher.ps1".to_string(),
                 content: CODEX_REVIEW_DISPATCHER_PS1.to_string(),
                 sha256: compute_sha256(CODEX_REVIEW_DISPATCHER_PS1.as_bytes()),
+            },
+            SkillFileManifest {
+                relative_path: "scripts/plan_cas_helper.py".to_string(),
+                content: POV_PLAN_ONLY_CAS_HELPER_PY.to_string(),
+                sha256: compute_sha256(POV_PLAN_ONLY_CAS_HELPER_PY.as_bytes()),
             },
         ]),
         "pov-full-cycle" => Ok(vec![
@@ -384,8 +481,319 @@ pub fn get_template_manifest(skill_name: &str) -> Result<Vec<SkillFileManifest>,
                 content: CODEX_REVIEW_DISPATCHER_PS1.to_string(),
                 sha256: compute_sha256(CODEX_REVIEW_DISPATCHER_PS1.as_bytes()),
             },
+            SkillFileManifest {
+                relative_path: "scripts/plan_cas_helper.py".to_string(),
+                content: POV_PLAN_ONLY_CAS_HELPER_PY.to_string(),
+                sha256: compute_sha256(POV_PLAN_ONLY_CAS_HELPER_PY.as_bytes()),
+            },
         ]),
         _ => Err(format!("Unknown skill: {skill_name}")),
+    }
+}
+
+pub fn preview_codex_skill_repair_at(skills_dir: &Path, skill_name: &str) -> Result<CodexSkillRepairPlan, String> {
+    collect_repair_plan(skills_dir, skill_name).map(|(plan, _)| plan)
+}
+
+fn copy_skill_tree(source: &Path, destination: &Path) -> Result<Vec<SkillTreeRecord>, String> {
+    let records = collect_skill_tree(source)?;
+    std::fs::create_dir_all(destination).map_err(|e| format!("Cannot create skill backup tree: {e}"))?;
+    for record in &records {
+        let src = source.join(&record.relative_path);
+        let dst = destination.join(&record.relative_path);
+        if record.kind == "directory" {
+            std::fs::create_dir_all(&dst).map_err(|e| format!("Cannot back up skill directory {}: {e}", record.relative_path))?;
+        } else {
+            if let Some(parent) = dst.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| format!("Cannot create backup parent: {e}"))?;
+            }
+            std::fs::copy(&src, &dst).map_err(|e| format!("Cannot back up skill file {}: {e}", record.relative_path))?;
+            let copied = std::fs::read(&dst).map_err(|e| format!("Cannot verify backup file {}: {e}", record.relative_path))?;
+            if compute_sha256(&copied) != record.sha256 {
+                return Err(format!("Backup hash verification failed: {}", record.relative_path));
+            }
+        }
+    }
+    Ok(records)
+}
+
+fn safe_skill_relative_path(relative: &str) -> Result<PathBuf, String> {
+    let path = Path::new(relative);
+    if path.as_os_str().is_empty()
+        || path.is_absolute()
+        || path.components().any(|part| !matches!(part, std::path::Component::Normal(_)))
+    {
+        return Err(format!("Unsafe skill-relative path: {relative}"));
+    }
+    Ok(path.to_path_buf())
+}
+
+fn replace_skill_file(target: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = target.parent() {
+        create_dir_all_checked(parent)?;
+    }
+    if std::fs::symlink_metadata(target).is_ok_and(|metadata| is_symlink_or_reparse(&metadata)) {
+        return Err(format!("Refusing to replace a symlink or reparse point: {}", target.display()));
+    }
+    let temp = target.with_file_name(format!("{}.staged-{}", target.file_name().unwrap_or_default().to_string_lossy(), Uuid::new_v4()));
+    std::fs::write(&temp, bytes).map_err(|e| format!("Cannot stage skill file {}: {e}", target.display()))?;
+    #[cfg(windows)]
+    if target.exists() {
+        std::fs::remove_file(target).map_err(|e| format!("Cannot replace skill file {}: {e}", target.display()))?;
+    }
+    if let Err(error) = std::fs::rename(&temp, target) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(format!("Cannot atomically install skill file {}: {error}", target.display()));
+    }
+    let read_back = std::fs::read(target).map_err(|e| format!("Cannot verify installed skill file {}: {e}", target.display()))?;
+    if compute_sha256(&read_back) != compute_sha256(bytes) {
+        return Err(format!("Installed skill file verification failed: {}", target.display()));
+    }
+    Ok(())
+}
+
+fn verify_approved_file_state(skill_dir: &Path, file: &CodexSkillRepairFile) -> Result<(), String> {
+    let relative = safe_skill_relative_path(&file.relative_path)?;
+    let target = skill_dir.join(relative);
+    validate_no_reparse_components(&target)?;
+    match (&file.installed_sha256, std::fs::symlink_metadata(&target)) {
+        (Some(expected), Ok(metadata)) if metadata.is_file() && !is_symlink_or_reparse(&metadata) => {
+            let bytes = std::fs::read(&target)
+                .map_err(|e| format!("Cannot recheck approved file {}: {e}", file.relative_path))?;
+            if compute_sha256(&bytes) != *expected {
+                return Err(format!("Managed file changed after approval: {}", file.relative_path));
+            }
+        }
+        (None, Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
+        (Some(_), Ok(_)) => return Err(format!("Managed file type changed after approval: {}", file.relative_path)),
+        (None, Ok(_)) => return Err(format!("Managed file appeared after approval: {}", file.relative_path)),
+        (_, Err(error)) => return Err(format!("Cannot recheck approved file {}: {error}", file.relative_path)),
+    }
+    Ok(())
+}
+
+fn rollback_skill_repair(skill_dir: &Path, backup_tree: &Path, journal: &SkillTransactionJournal) -> Result<(), String> {
+    let mut failures = Vec::new();
+    for relative in journal.files_replaced.iter().rev() {
+        let relative_path = match safe_skill_relative_path(relative) {
+            Ok(path) => path,
+            Err(error) => { failures.push(error); continue; }
+        };
+        let backup = backup_tree.join(&relative_path);
+        let target = skill_dir.join(&relative_path);
+        if let Err(error) = validate_no_reparse_components(&target) {
+            failures.push(error);
+            continue;
+        }
+        let Some(expected_post_hash) = journal.rollback_expected_sha256.get(relative) else {
+            failures.push(format!("Rollback journal lacks an expected post-repair state for {relative}"));
+            continue;
+        };
+        let current_hash = match std::fs::symlink_metadata(&target) {
+            Ok(metadata) if is_symlink_or_reparse(&metadata) => {
+                failures.push(format!("Refusing to overwrite a path changed to a symlink: {relative}"));
+                continue;
+            }
+            Ok(metadata) if metadata.is_file() => match std::fs::read(&target) {
+                Ok(bytes) => Some(compute_sha256(&bytes)),
+                Err(error) => { failures.push(format!("Cannot inspect current {relative}: {error}")); continue; }
+            },
+            Ok(metadata) if metadata.is_dir() => {
+                match collect_skill_tree(skill_dir) {
+                    Ok(records) => Some(tree_subdigest(&records, relative)),
+                    Err(error) => { failures.push(error); continue; }
+                }
+            }
+            Ok(_) => { failures.push(format!("Unsupported current path type for {relative}")); continue; }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => { failures.push(format!("Cannot inspect current {relative}: {error}")); continue; }
+        };
+        let backup_hash = match std::fs::symlink_metadata(&backup) {
+            Ok(metadata) if metadata.is_file() => std::fs::read(&backup).ok().map(|bytes| compute_sha256(&bytes)),
+            Ok(metadata) if metadata.is_dir() => collect_skill_tree(backup_tree).ok().map(|records| tree_subdigest(&records, relative)),
+            _ => None,
+        };
+        if current_hash == backup_hash {
+            // The repair had not changed this entry, or an earlier rollback already restored it.
+            continue;
+        }
+        if current_hash != *expected_post_hash {
+            failures.push(format!("Preserved externally changed entry during rollback: {relative}"));
+            continue;
+        }
+        if backup.is_dir() {
+            if let Err(error) = create_dir_all_checked(&target) { failures.push(error); }
+        } else if backup.is_file() {
+            if let Some(parent) = target.parent() {
+                if let Err(error) = create_dir_all_checked(parent) { failures.push(error); continue; }
+            }
+            match std::fs::read(&backup).and_then(|bytes| {
+                #[cfg(windows)]
+                if target.exists() { std::fs::remove_file(&target)?; }
+                std::fs::write(&target, bytes)
+            }) {
+                Ok(()) => {}
+                Err(error) => failures.push(format!("Cannot restore {}: {error}", relative)),
+            }
+        } else if target.is_file() {
+            if let Err(error) = std::fs::remove_file(&target) { failures.push(format!("Cannot remove newly added {}: {error}", relative)); }
+        } else if target.is_dir() && !backup.exists() {
+            if let Err(error) = std::fs::remove_dir_all(&target) { failures.push(format!("Cannot restore directory {}: {error}", relative)); }
+        }
+    }
+    if failures.is_empty() { Ok(()) } else { Err(failures.join("; ")) }
+}
+
+pub fn repair_codex_skill_at(
+    skills_dir: &Path,
+    skill_name: &str,
+    expected_plan_sha256: &str,
+    expected_backup_path: &str,
+    approved_remove_entries: &[String],
+) -> Result<CodexSkillRepairResult, String> {
+    let _guard = CODEX_SKILL_REPAIR_MUTEX.lock().map_err(|_| "Skill repair lock is poisoned".to_string())?;
+    let _file_lock = acquire_skill_mutation_lock(skills_dir, skill_name)?;
+    let (plan, original_records) = collect_repair_plan(skills_dir, skill_name)?;
+    if plan.plan_sha256 != expected_plan_sha256 {
+        return Err("Skill files or template changed after preview; run preview again.".to_string());
+    }
+    let status = inspect_codex_skill_status(skills_dir, skill_name);
+    if status.state != CodexSkillState::ProtectedConflict {
+        return Err(format!("Repair is available only for ProtectedConflict (current state: {:?}).", status.state));
+    }
+    let approved: std::collections::HashSet<_> = approved_remove_entries.iter().cloned().collect();
+    if approved.len() != approved_remove_entries.len()
+        || approved.iter().any(|path| !plan.unmanaged_entries.iter().any(|entry| &entry.relative_path == path))
+    {
+        return Err("Deletion approval contains an entry outside the preview.".to_string());
+    }
+    let skill_dir = skills_dir.join(skill_name);
+    let backup_dir = PathBuf::from(expected_backup_path);
+    let backup_root = get_backups_dir(skills_dir);
+    let expected_name_prefix = format!("{skill_name}-{}-", &plan.plan_sha256[..12]);
+    let backup_name = backup_dir.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+    let valid_backup_id = backup_name
+        .strip_prefix(&expected_name_prefix)
+        .and_then(|suffix| suffix.strip_suffix("-repair-backup"))
+        .and_then(|value| Uuid::parse_str(value).ok())
+        .is_some();
+    if !backup_dir.starts_with(&backup_root) || backup_dir.parent() != Some(backup_root.as_path()) || !valid_backup_id {
+        return Err("Repair backup path escaped the managed backup directory.".to_string());
+    }
+    validate_no_reparse_components(skills_dir)?;
+    create_dir_all_checked(&backup_root)?;
+    if std::fs::symlink_metadata(&backup_dir).is_ok() {
+        return Err(format!("Repair backup already exists: {}", backup_dir.display()));
+    }
+    std::fs::create_dir(&backup_dir).map_err(|e| format!("Cannot create repair backup: {e}"))?;
+    validate_no_reparse_components(&backup_dir)?;
+    let backup_tree = backup_dir.join("skill-tree");
+    let backed_up_records = match copy_skill_tree(&skill_dir, &backup_tree) {
+        Ok(records) => records,
+        Err(error) => return Err(format!("Skill repair stopped before changes; backup failed: {error}")),
+    };
+    if serde_json::to_vec(&backed_up_records).ok() != serde_json::to_vec(&original_records).ok() {
+        return Err("Skill changed while the backup was being created; no repair was applied.".to_string());
+    }
+    let template = get_template_manifest(skill_name)?;
+    let backup_metadata = serde_json::json!({
+        "skill_name": skill_name,
+        "plan_sha256": plan.plan_sha256,
+        "template": template.iter().map(|file| (&file.relative_path, &file.sha256)).collect::<Vec<_>>(),
+        "tree": backed_up_records,
+    });
+    let metadata_bytes = serde_json::to_vec_pretty(&backup_metadata).map_err(|e| format!("Cannot serialize repair backup manifest: {e}"))?;
+    std::fs::write(backup_dir.join("backup-manifest.json"), metadata_bytes)
+        .map_err(|e| format!("Cannot write repair backup manifest: {e}"))?;
+
+    let mut changed_paths: Vec<String> = plan.files.iter().filter(|file| file.action != "keep").map(|file| file.relative_path.clone()).collect();
+    for extra in &plan.unmanaged_entries {
+        if approved.contains(&extra.relative_path) {
+            changed_paths.push(extra.relative_path.clone());
+            if extra.is_directory {
+                changed_paths.extend(original_records.iter().filter(|record| record.relative_path.starts_with(&format!("{}/", extra.relative_path))).map(|record| record.relative_path.clone()));
+            }
+        }
+    }
+    changed_paths.sort();
+    changed_paths.dedup();
+    let journal = SkillTransactionJournal {
+        skill_name: skill_name.to_string(),
+        backup_dir: backup_dir.to_string_lossy().to_string(),
+        started_at: chrono::Utc::now().to_rfc3339(),
+        files_replaced: changed_paths,
+        rollback_expected_sha256: plan.files.iter().filter(|file| file.action != "keep")
+            .map(|file| (file.relative_path.clone(), Some(file.template_sha256.clone())))
+            .chain(plan.unmanaged_entries.iter().filter(|extra| approved.contains(&extra.relative_path))
+                .flat_map(|extra| std::iter::once(extra.relative_path.clone()).chain(
+                    if extra.is_directory {
+                        original_records.iter().filter(|record| record.relative_path.starts_with(&format!("{}/", extra.relative_path))).map(|record| record.relative_path.clone()).collect::<Vec<_>>().into_iter()
+                    } else { Vec::new().into_iter() }
+                ))
+                .map(|relative| (relative, None)))
+            .collect(),
+        completed: false,
+    };
+    let journal_path = get_journal_path(&skill_dir);
+    let journal_bytes = serde_json::to_vec_pretty(&journal).map_err(|e| format!("Cannot serialize repair journal: {e}"))?;
+    std::fs::write(&journal_path, journal_bytes).map_err(|e| format!("Cannot create repair journal: {e}"))?;
+
+    let apply_result = (|| -> Result<Vec<String>, String> {
+        for file in &plan.files {
+            if file.action == "keep" { continue; }
+            verify_approved_file_state(&skill_dir, file)?;
+            let managed = template.iter().find(|candidate| candidate.relative_path == file.relative_path)
+                .ok_or_else(|| format!("Template file disappeared from repair manifest: {}", file.relative_path))?;
+            let relative = safe_skill_relative_path(&file.relative_path)?;
+            let target = skill_dir.join(relative);
+            validate_no_reparse_components(&target)?;
+            replace_skill_file(&target, managed.content.as_bytes())?;
+        }
+        let mut removed = Vec::new();
+        for extra in &plan.unmanaged_entries {
+            if !approved.contains(&extra.relative_path) { continue; }
+            let relative = safe_skill_relative_path(&extra.relative_path)?;
+            let target = skill_dir.join(relative);
+            let current_records = collect_skill_tree(&skill_dir)?;
+            let current_digest = if extra.is_directory { tree_subdigest(&current_records, &extra.relative_path) }
+                else { current_records.iter().find(|record| record.relative_path == extra.relative_path).map(|record| record.sha256.clone()).unwrap_or_default() };
+            if current_digest != extra.sha256 {
+                return Err(format!("Unmanaged entry changed after approval: {}", extra.relative_path));
+            }
+            if extra.is_directory {
+                std::fs::remove_dir_all(&target).map_err(|e| format!("Cannot remove approved entry {}: {e}", extra.relative_path))?;
+            } else {
+                std::fs::remove_file(&target).map_err(|e| format!("Cannot remove approved entry {}: {e}", extra.relative_path))?;
+            }
+            removed.push(extra.relative_path.clone());
+        }
+        let status = inspect_codex_skill_status_inner(skills_dir, skill_name, false);
+        if status.state != CodexSkillState::Installed {
+            return Err(format!("Repair did not restore a managed state (result: {:?}).", status.state));
+        }
+        Ok(removed)
+    })();
+
+    match apply_result {
+        Ok(removed_entries) => {
+            std::fs::remove_file(&journal_path).map_err(|e| format!("Repair completed but transaction journal could not be cleared: {e}"))?;
+            Ok(CodexSkillRepairResult {
+                skill: inspect_codex_skill_status(skills_dir, skill_name),
+                backup_path: backup_dir.to_string_lossy().to_string(),
+                removed_entries,
+            })
+        }
+        Err(error) => {
+            match rollback_skill_repair(&skill_dir, &backup_tree, &journal) {
+                Ok(()) => {
+                    match std::fs::remove_file(&journal_path) {
+                        Ok(()) => Err(format!("Skill repair failed and original files were restored: {error}")),
+                        Err(journal_error) => Err(format!("Skill repair files were restored, but the recovery journal could not be cleared: {error}; {journal_error}")),
+                    }
+                }
+                Err(rollback_error) => Err(format!("Skill repair failed: {error}; rollback incomplete: {rollback_error}; restore from {}", backup_dir.display())),
+            }
+        }
     }
 }
 
@@ -501,6 +909,195 @@ fn create_dir_all_checked(path: &Path) -> Result<(), String> {
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct SkillTreeRecord {
+    relative_path: String,
+    kind: &'static str,
+    sha256: String,
+    size: u64,
+}
+
+#[derive(Serialize)]
+struct SkillRepairHashInput<'a> {
+    skill_name: &'a str,
+    skill_path: &'a str,
+    tree: &'a [SkillTreeRecord],
+    template: Vec<(&'a str, &'a str)>,
+    unmanaged: &'a [CodexSkillRepairExtra],
+}
+
+fn collect_skill_tree(skill_dir: &Path) -> Result<Vec<SkillTreeRecord>, String> {
+    const MAX_TREE_ENTRIES: usize = 512;
+    const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
+    validate_no_reparse_components(skill_dir)?;
+    let mut records = Vec::new();
+    let mut dirs = vec![skill_dir.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        let mut entries = std::fs::read_dir(&dir)
+            .map_err(|e| format!("Cannot read skill directory {}: {e}", dir.display()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("Cannot read skill entry: {e}"))?;
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let path = entry.path();
+            let metadata = std::fs::symlink_metadata(&path)
+                .map_err(|e| format!("Cannot inspect skill entry {}: {e}", path.display()))?;
+            if is_symlink_or_reparse(&metadata) {
+                return Err(format!("Skill contains a symlink or reparse point: {}", path.display()));
+            }
+            let relative = path
+                .strip_prefix(skill_dir)
+                .map_err(|_| "Skill entry escaped its managed directory.".to_string())?
+                .to_string_lossy()
+                .replace('\\', "/");
+            if metadata.is_dir() {
+                records.push(SkillTreeRecord {
+                    relative_path: relative,
+                    kind: "directory",
+                    sha256: String::new(),
+                    size: 0,
+                });
+                dirs.push(path);
+            } else if metadata.is_file() {
+                if metadata.len() > MAX_FILE_BYTES {
+                    return Err(format!("Skill file exceeds the safe size limit: {}", path.display()));
+                }
+                let bytes = std::fs::read(&path)
+                    .map_err(|e| format!("Cannot read skill file {}: {e}", path.display()))?;
+                records.push(SkillTreeRecord {
+                    relative_path: relative,
+                    kind: "file",
+                    sha256: compute_sha256(&bytes),
+                    size: metadata.len(),
+                });
+            } else {
+                return Err(format!("Unsupported skill filesystem entry: {}", path.display()));
+            }
+            if records.len() > MAX_TREE_ENTRIES {
+                return Err("Skill contains too many entries to safely repair.".to_string());
+            }
+        }
+    }
+    records.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+    Ok(records)
+}
+
+fn is_ignorable_python_cache(records: &[SkillTreeRecord]) -> bool {
+    let root = "scripts/__pycache__";
+    let Some(cache_dir) = records.iter().find(|item| item.relative_path == root && item.kind == "directory") else {
+        return false;
+    };
+    let _ = cache_dir;
+    let descendants: Vec<_> = records
+        .iter()
+        .filter(|item| item.relative_path.starts_with("scripts/__pycache__/"))
+        .collect();
+    !descendants.is_empty()
+        && descendants.iter().all(|item| {
+            item.kind == "file"
+                && item.relative_path.matches('/').count() == 2
+                && item.relative_path.ends_with(".pyc")
+        })
+}
+
+fn tree_subdigest(records: &[SkillTreeRecord], prefix: &str) -> String {
+    let selected: Vec<_> = records
+        .iter()
+        .filter(|item| item.relative_path == prefix || item.relative_path.starts_with(&format!("{prefix}/")))
+        .collect();
+    let bytes = serde_json::to_vec(&selected).unwrap_or_default();
+    compute_sha256(&bytes)
+}
+
+fn collect_repair_plan(skills_dir: &Path, skill_name: &str) -> Result<(CodexSkillRepairPlan, Vec<SkillTreeRecord>), String> {
+    if !SKILL_NAMES.contains(&skill_name) {
+        return Err(format!("Unknown managed Codex skill: {skill_name}"));
+    }
+    let skill_dir = skills_dir.join(skill_name);
+    if !skill_dir.is_dir() {
+        return Err("Skill directory is not installed.".to_string());
+    }
+    if check_symlink_or_reparse(&skill_dir) {
+        return Err("Skill directory is a symlink or reparse point.".to_string());
+    }
+    if get_journal_path(&skill_dir).exists() {
+        return Err("Skill has an unfinished transaction; restore it before repair.".to_string());
+    }
+    validate_no_reparse_components(skills_dir)?;
+    let template = get_template_manifest(skill_name)?;
+    let records = collect_skill_tree(&skill_dir)?;
+    let cache_is_ignorable = is_ignorable_python_cache(&records);
+    let mut expected_dirs = std::collections::HashSet::new();
+    for file in &template {
+        let mut parent = Path::new(&file.relative_path).parent();
+        while let Some(path) = parent {
+            if path.as_os_str().is_empty() {
+                break;
+            }
+            expected_dirs.insert(path.to_string_lossy().replace('\\', "/"));
+            parent = path.parent();
+        }
+    }
+    let actual: HashMap<_, _> = records
+        .iter()
+        .filter(|item| item.kind == "file")
+        .map(|item| (item.relative_path.as_str(), item.sha256.as_str()))
+        .collect();
+    let mut files = Vec::new();
+    for managed in &template {
+        let current = actual.get(managed.relative_path.as_str()).copied();
+        let action = match current {
+            None => "add",
+            Some(hash) if hash != managed.sha256 => "replace",
+            Some(_) => "keep",
+        };
+        files.push(CodexSkillRepairFile {
+            relative_path: managed.relative_path.clone(),
+            action: action.to_string(),
+            installed_sha256: current.map(str::to_string),
+            template_sha256: managed.sha256.clone(),
+        });
+    }
+    let managed_names: std::collections::HashSet<_> = template.iter().map(|item| item.relative_path.as_str()).collect();
+    let mut unmanaged_entries = Vec::new();
+    for item in &records {
+        if managed_names.contains(item.relative_path.as_str()) || expected_dirs.contains(&item.relative_path) {
+            continue;
+        }
+        if cache_is_ignorable
+            && (item.relative_path == "scripts/__pycache__" || item.relative_path.starts_with("scripts/__pycache__/"))
+        {
+            continue;
+        }
+        if unmanaged_entries.iter().any(|parent: &CodexSkillRepairExtra| {
+            item.relative_path.starts_with(&format!("{}/", parent.relative_path))
+        }) {
+            continue;
+        }
+        unmanaged_entries.push(CodexSkillRepairExtra {
+            relative_path: item.relative_path.clone(),
+            is_directory: item.kind == "directory",
+            sha256: if item.kind == "directory" { tree_subdigest(&records, &item.relative_path) } else { item.sha256.clone() },
+        });
+    }
+    unmanaged_entries.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+    let skill_path = skill_dir.to_string_lossy().to_string();
+    let template_hashes: Vec<_> = template.iter().map(|item| (item.relative_path.as_str(), item.sha256.as_str())).collect();
+    let payload = SkillRepairHashInput {
+        skill_name,
+        skill_path: &skill_path,
+        tree: &records,
+        template: template_hashes,
+        unmanaged: &unmanaged_entries,
+    };
+    let plan_sha256 = compute_sha256(&serde_json::to_vec(&payload).map_err(|e| format!("Cannot hash repair plan: {e}"))?);
+    let backup_path = get_backups_dir(skills_dir)
+        .join(format!("{skill_name}-{:.12}-{}-repair-backup", plan_sha256, Uuid::new_v4()))
+        .to_string_lossy()
+        .to_string();
+    Ok((CodexSkillRepairPlan { skill_name: skill_name.to_string(), skill_path, plan_sha256, files, unmanaged_entries, backup_path }, records))
+}
+
 #[cfg(windows)]
 fn is_symlink_or_reparse(metadata: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
@@ -514,6 +1111,10 @@ fn is_symlink_or_reparse(metadata: &std::fs::Metadata) -> bool {
 }
 
 pub fn inspect_codex_skill_status(skills_dir: &Path, skill_name: &str) -> CodexSkillItemInfo {
+    inspect_codex_skill_status_inner(skills_dir, skill_name, true)
+}
+
+fn inspect_codex_skill_status_inner(skills_dir: &Path, skill_name: &str, check_journal: bool) -> CodexSkillItemInfo {
     let skill_dir = skills_dir.join(skill_name);
     let path_str = skill_dir.to_string_lossy().to_string();
 
@@ -535,7 +1136,7 @@ pub fn inspect_codex_skill_status(skills_dir: &Path, skill_name: &str) -> CodexS
 
     // Check if recovery journal exists
     let journal_path = get_journal_path(&skill_dir);
-    if journal_path.is_file() {
+    if check_journal && journal_path.is_file() {
         return CodexSkillItemInfo {
             name: skill_name.to_string(),
             display_name,
@@ -590,6 +1191,11 @@ pub fn inspect_codex_skill_status(skills_dir: &Path, skill_name: &str) -> CodexS
         }
     };
 
+    // A validated Python bytecode cache is runtime-generated and is not a managed skill payload.
+    let cache_is_ignorable = collect_skill_tree(&skill_dir)
+        .map(|records| is_ignorable_python_cache(&records))
+        .unwrap_or(false);
+
     // Scan actual directory files
     let mut actual_files = HashMap::new();
     let mut unknown_entries = Vec::new();
@@ -628,6 +1234,12 @@ pub fn inspect_codex_skill_status(skills_dir: &Path, skill_name: &str) -> CodexS
             }
 
             if p.is_dir() {
+                if cache_is_ignorable
+                    && p.strip_prefix(&skill_dir).ok().map(|path| path.to_string_lossy().replace('\\', "/"))
+                        .as_deref() == Some("scripts/__pycache__")
+                {
+                    continue;
+                }
                 dirs_to_visit.push(p);
             } else if p.is_file() {
                 if let Ok(rel) = p.strip_prefix(&skill_dir) {
@@ -778,6 +1390,9 @@ fn parse_managed_quarantine_name(folder_name: &str) -> Option<&'static str> {
 
 fn skill_folder_matches_known_manifest(skill_dir: &Path, skill_name: &str) -> Result<bool, String> {
     validate_no_reparse_components(skill_dir)?;
+    let cache_is_ignorable = collect_skill_tree(skill_dir)
+        .map(|records| is_ignorable_python_cache(&records))
+        .unwrap_or(false);
     let current = get_template_manifest(skill_name)?;
     let mut known = get_known_historical_manifests(skill_name);
     known.push(current);
@@ -824,6 +1439,9 @@ fn skill_folder_matches_known_manifest(skill_dir: &Path, skill_name: &str) -> Re
                     .map_err(|_| "Quarantined Skill path escaped its directory.".to_string())?
                     .to_string_lossy()
                     .replace('\\', "/");
+                if cache_is_ignorable && relative == "scripts/__pycache__" {
+                    continue;
+                }
                 if !expected_dirs.contains(&relative) {
                     return Ok(false);
                 }
@@ -961,6 +1579,7 @@ pub fn migrate_legacy_skill_quarantines_at(
 }
 
 pub fn install_codex_skill_at(skills_dir: &Path, skill_name: &str) -> Result<CodexSkillItemInfo, String> {
+    let _file_lock = acquire_skill_mutation_lock(skills_dir, skill_name)?;
     let skill_dir = skills_dir.join(skill_name);
     let manifest = get_template_manifest(skill_name)?;
 
@@ -995,6 +1614,7 @@ pub fn install_codex_skill_at(skills_dir: &Path, skill_name: &str) -> Result<Cod
 }
 
 pub fn update_codex_skill_at(skills_dir: &Path, skill_name: &str) -> Result<CodexSkillItemInfo, String> {
+    let _file_lock = acquire_skill_mutation_lock(skills_dir, skill_name)?;
     let skill_dir = skills_dir.join(skill_name);
     let manifest = get_template_manifest(skill_name)?;
 
@@ -1045,6 +1665,7 @@ pub fn update_codex_skill_at(skills_dir: &Path, skill_name: &str) -> Result<Code
         backup_dir: this_backup_dir.to_string_lossy().to_string(),
         started_at: chrono::Utc::now().to_rfc3339(),
         files_replaced: Vec::new(),
+        rollback_expected_sha256: HashMap::new(),
         completed: false,
     };
     let journal_path = get_journal_path(&skill_dir);
@@ -1088,6 +1709,7 @@ pub fn update_codex_skill_at(skills_dir: &Path, skill_name: &str) -> Result<Code
 }
 
 pub fn restore_codex_skill_backup_at(skills_dir: &Path, skill_name: &str) -> Result<CodexSkillItemInfo, String> {
+    let _file_lock = acquire_skill_mutation_lock(skills_dir, skill_name)?;
     let skill_dir = skills_dir.join(skill_name);
     let journal_path = get_journal_path(&skill_dir);
 
@@ -1103,26 +1725,35 @@ pub fn restore_codex_skill_backup_at(skills_dir: &Path, skill_name: &str) -> Res
         return Err(format!("Backup directory '{}' does not exist.", backup_dir.display()));
     }
 
-    // Restore files from backup
-    let manifest = get_template_manifest(skill_name)?;
-    for m in &manifest {
-        let b_file = backup_dir.join(&m.relative_path);
-        let dst_file = skill_dir.join(&m.relative_path);
-        if b_file.is_file() {
-            if let Some(parent) = dst_file.parent() {
-                let _ = std::fs::create_dir_all(parent);
+    // Repair transactions keep a complete skill-tree snapshot and a list of touched paths.
+    let full_tree = backup_dir.join("skill-tree");
+    if full_tree.is_dir() {
+        validate_no_reparse_components(&backup_dir)?;
+        validate_no_reparse_components(&skill_dir)?;
+        rollback_skill_repair(&skill_dir, &full_tree, &journal)?;
+    } else {
+        // Legacy single-file update transaction.
+        let manifest = get_template_manifest(skill_name)?;
+        for m in &manifest {
+            let b_file = backup_dir.join(&m.relative_path);
+            let dst_file = skill_dir.join(&m.relative_path);
+            if b_file.is_file() {
+                if let Some(parent) = dst_file.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                std::fs::copy(&b_file, &dst_file).map_err(|e| format!("Failed to restore file {}: {e}", m.relative_path))?;
             }
-            std::fs::copy(&b_file, &dst_file).map_err(|e| format!("Failed to restore file {}: {e}", m.relative_path))?;
         }
     }
 
     // Remove journal
-    let _ = std::fs::remove_file(&journal_path);
+    std::fs::remove_file(&journal_path).map_err(|e| format!("Files were restored, but the recovery journal could not be cleared: {e}"))?;
 
     Ok(inspect_codex_skill_status(skills_dir, skill_name))
 }
 
 pub fn remove_codex_skill_at(skills_dir: &Path, skill_name: &str) -> Result<CodexSkillItemInfo, String> {
+    let _file_lock = acquire_skill_mutation_lock(skills_dir, skill_name)?;
     let skill_dir = skills_dir.join(skill_name);
 
     let status = inspect_codex_skill_status(skills_dir, skill_name);
@@ -1188,10 +1819,12 @@ mod tests {
     fn test_template_manifests_validity() {
         for name in SKILL_NAMES {
             let m = get_template_manifest(name).expect("manifest should load");
-            assert_eq!(m.len(), 3);
+            let expected_len = 4;
+            assert_eq!(m.len(), expected_len);
             assert!(m.iter().any(|f| f.relative_path == "SKILL.md"));
             assert!(m.iter().any(|f| f.relative_path == "agents/openai.yaml"));
             assert!(m.iter().any(|f| f.relative_path == "scripts/codex-review-dispatcher.ps1"));
+            assert!(m.iter().any(|f| f.relative_path == "scripts/plan_cas_helper.py"));
             for file in &m {
                 assert!(!file.content.is_empty());
                 assert_eq!(compute_sha256(file.content.as_bytes()), file.sha256);
@@ -1205,6 +1838,30 @@ mod tests {
         let skill_md = m.iter().find(|f| f.relative_path == "SKILL.md").unwrap();
         assert!(skill_md.content.contains("最大3"));
         assert!(skill_md.content.contains("上限到達時"));
+    }
+
+    #[test]
+    fn test_all_workflow_skills_use_file_based_plan_helper() {
+        for skill_name in SKILL_NAMES {
+            let manifest = get_template_manifest(skill_name).unwrap();
+            let skill_md = manifest.iter().find(|f| f.relative_path == "SKILL.md").unwrap();
+            let helper = manifest
+                .iter()
+                .find(|f| f.relative_path == "scripts/plan_cas_helper.py")
+                .unwrap();
+            assert!(skill_md.content.contains("plan_cas_helper.py"), "{skill_name}");
+            assert_eq!(helper.content, POV_PLAN_ONLY_CAS_HELPER_PY);
+            assert!(!skill_md.content.contains("apply_plan_candidate"), "{skill_name}");
+            assert!(!skill_md.content.contains("verify_plan_resumption"), "{skill_name}");
+        }
+        for (skill_name, workflow) in [
+            ("pov-build-review", "pov-build-review"),
+            ("pov-full-cycle", "pov-full-cycle"),
+        ] {
+            let manifest = get_template_manifest(skill_name).unwrap();
+            let skill_md = manifest.iter().find(|f| f.relative_path == "SKILL.md").unwrap();
+            assert!(skill_md.content.contains(&format!("--workflow {workflow}")));
+        }
     }
 
     #[test]
@@ -1320,6 +1977,189 @@ mod tests {
     }
 
     #[test]
+    fn test_conflicted_skill_requires_preview_hash_and_explicit_extra_deletion() {
+        let dir = tempdir().unwrap();
+        let skills_dir = test_skills_dir(dir.path());
+        install_codex_skill_at(&skills_dir, "pov-plan-only").unwrap();
+        let skill_dir = skills_dir.join("pov-plan-only");
+        let skill_md = skill_dir.join("SKILL.md");
+        std::fs::write(&skill_md, "user text must be backed up").unwrap();
+        let extra = skill_dir.join("notes.txt");
+        std::fs::write(&extra, "unknown user file").unwrap();
+
+        let before = inspect_codex_skill_status(&skills_dir, "pov-plan-only");
+        assert_eq!(before.state, CodexSkillState::ProtectedConflict);
+        assert!(update_codex_skill_at(&skills_dir, "pov-plan-only").is_err());
+
+        let preview = preview_codex_skill_repair_at(&skills_dir, "pov-plan-only").unwrap();
+        assert_eq!(preview.files.iter().find(|file| file.relative_path == "SKILL.md").unwrap().action, "replace");
+        assert_eq!(preview.unmanaged_entries.len(), 1);
+        assert_eq!(preview.unmanaged_entries[0].relative_path, "notes.txt");
+
+        let stale_result = repair_codex_skill_at(&skills_dir, "pov-plan-only", "stale-preview", &preview.backup_path, &[]);
+        assert!(stale_result.unwrap_err().contains("changed after preview"));
+        assert_eq!(std::fs::read_to_string(&skill_md).unwrap(), "user text must be backed up");
+        assert!(extra.exists());
+
+        let blocked_delete = repair_codex_skill_at(&skills_dir, "pov-plan-only", &preview.plan_sha256, &preview.backup_path, &[]);
+        assert!(blocked_delete.unwrap_err().contains("managed state"));
+        assert!(extra.exists());
+
+        let approved_preview = preview_codex_skill_repair_at(&skills_dir, "pov-plan-only").unwrap();
+        let approved = repair_codex_skill_at(
+            &skills_dir,
+            "pov-plan-only",
+            &approved_preview.plan_sha256,
+            &approved_preview.backup_path,
+            &["notes.txt".to_string()],
+        ).unwrap();
+        assert_eq!(approved.skill.state, CodexSkillState::Installed);
+        assert_eq!(approved.removed_entries, vec!["notes.txt"]);
+        assert!(!extra.exists());
+        assert_eq!(
+            std::fs::read_to_string(skill_dir.join("SKILL.md")).unwrap(),
+            get_template_manifest("pov-plan-only").unwrap().iter().find(|file| file.relative_path == "SKILL.md").unwrap().content
+        );
+        assert_eq!(
+            std::fs::read_to_string(Path::new(&approved.backup_path).join("skill-tree/SKILL.md")).unwrap(),
+            "user text must be backed up"
+        );
+        assert!(get_journal_path(&skill_dir).exists() == false);
+
+        // Once restored to the embedded template, ordinary status/update machinery no longer reports conflict.
+        assert_eq!(inspect_codex_skill_status(&skills_dir, "pov-plan-only").state, CodexSkillState::Installed);
+    }
+
+    #[test]
+    fn test_repair_respects_existing_skill_mutation_lock() {
+        let dir = tempdir().unwrap();
+        let skills_dir = test_skills_dir(dir.path());
+        install_codex_skill_at(&skills_dir, "pov-plan-only").unwrap();
+        let skill_dir = skills_dir.join("pov-plan-only");
+        let skill_md = skill_dir.join("SKILL.md");
+        std::fs::write(&skill_md, "user edit").unwrap();
+        let preview = preview_codex_skill_repair_at(&skills_dir, "pov-plan-only").unwrap();
+        let lock_path = get_backups_dir(&skills_dir).join(".pov-plan-only.mutation.lock");
+        let lock_file = std::fs::OpenOptions::new().create(true).read(true).write(true).truncate(false).open(&lock_path).unwrap();
+        lock_file.try_lock().unwrap();
+
+        let result = repair_codex_skill_at(
+            &skills_dir,
+            "pov-plan-only",
+            &preview.plan_sha256,
+            &preview.backup_path,
+            &[],
+        );
+        assert!(result.unwrap_err().contains("Another process is modifying"));
+        assert_eq!(std::fs::read_to_string(skill_md).unwrap(), "user edit");
+        assert_eq!(inspect_codex_skill_status(&skills_dir, "pov-plan-only").state, CodexSkillState::ProtectedConflict);
+        drop(lock_file);
+    }
+
+    #[test]
+    fn test_repair_rechecks_managed_file_hash_immediately_before_replace() {
+        let dir = tempdir().unwrap();
+        let skills_dir = test_skills_dir(dir.path());
+        install_codex_skill_at(&skills_dir, "pov-plan-only").unwrap();
+        let skill_dir = skills_dir.join("pov-plan-only");
+        let skill_md = skill_dir.join("SKILL.md");
+        let approved_hash = compute_sha256(b"approved edit");
+        std::fs::write(&skill_md, "approved edit").unwrap();
+        let approved = CodexSkillRepairFile {
+            relative_path: "SKILL.md".to_string(),
+            action: "replace".to_string(),
+            installed_sha256: Some(approved_hash),
+            template_sha256: "template hash".to_string(),
+        };
+
+        std::fs::write(&skill_md, "late external edit").unwrap();
+        let result = verify_approved_file_state(&skill_dir, &approved);
+        assert!(result.unwrap_err().contains("changed after approval"));
+        assert_eq!(std::fs::read_to_string(skill_md).unwrap(), "late external edit");
+    }
+
+    #[test]
+    fn test_repair_rollback_restores_its_own_write_but_preserves_later_external_edit() {
+        let dir = tempdir().unwrap();
+        let skill_dir = dir.path().join("pov-plan-only");
+        let backup_tree = dir.path().join("backup/skill-tree");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::create_dir_all(&backup_tree).unwrap();
+        let target = skill_dir.join("SKILL.md");
+        let backup = backup_tree.join("SKILL.md");
+        std::fs::write(&backup, "pre-repair user edit").unwrap();
+        std::fs::write(&target, "template content written by repair").unwrap();
+        let mut expected = HashMap::new();
+        expected.insert("SKILL.md".to_string(), Some(compute_sha256(b"template content written by repair")));
+        let journal = SkillTransactionJournal {
+            skill_name: "pov-plan-only".to_string(),
+            backup_dir: dir.path().join("backup").to_string_lossy().to_string(),
+            started_at: chrono::Utc::now().to_rfc3339(),
+            files_replaced: vec!["SKILL.md".to_string()],
+            rollback_expected_sha256: expected.clone(),
+            completed: false,
+        };
+        rollback_skill_repair(&skill_dir, &backup_tree, &journal).unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "pre-repair user edit");
+
+        std::fs::write(&target, "late external edit").unwrap();
+        let error = rollback_skill_repair(&skill_dir, &backup_tree, &journal).unwrap_err();
+        assert!(error.contains("Preserved externally changed entry"));
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "late external edit");
+    }
+
+    #[test]
+    fn test_recovery_restore_preserves_external_edit_and_keeps_journal() {
+        let dir = tempdir().unwrap();
+        let skills_dir = test_skills_dir(dir.path());
+        let skill_dir = skills_dir.join("pov-plan-only");
+        let backup_dir = get_backups_dir(&skills_dir).join("pov-plan-only-recovery-repair-backup");
+        let backup_tree = backup_dir.join("skill-tree");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::create_dir_all(&backup_tree).unwrap();
+        let target = skill_dir.join("SKILL.md");
+        std::fs::write(backup_tree.join("SKILL.md"), "pre-repair").unwrap();
+        std::fs::write(&target, "repair template").unwrap();
+        let relative = "SKILL.md".to_string();
+        let mut expected = HashMap::new();
+        expected.insert(relative.clone(), Some(compute_sha256(b"repair template")));
+        let journal = SkillTransactionJournal {
+            skill_name: "pov-plan-only".to_string(),
+            backup_dir: backup_dir.to_string_lossy().to_string(),
+            started_at: chrono::Utc::now().to_rfc3339(),
+            files_replaced: vec![relative],
+            rollback_expected_sha256: expected,
+            completed: false,
+        };
+        std::fs::write(get_journal_path(&skill_dir), serde_json::to_vec(&journal).unwrap()).unwrap();
+        std::fs::write(&target, "external edit after interruption").unwrap();
+
+        let error = restore_codex_skill_backup_at(&skills_dir, "pov-plan-only").unwrap_err();
+        assert!(error.contains("Preserved externally changed entry"));
+        assert!(get_journal_path(&skill_dir).exists());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "external edit after interruption");
+    }
+
+    #[test]
+    fn test_known_python_bytecode_cache_is_ignored_but_unknown_script_is_protected() {
+        let dir = tempdir().unwrap();
+        let skills_dir = test_skills_dir(dir.path());
+        install_codex_skill_at(&skills_dir, "pov-build-review").unwrap();
+        let skill_dir = skills_dir.join("pov-build-review");
+        let cache = skill_dir.join("scripts/__pycache__/plan_cas_helper.cpython-312.pyc");
+        std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
+        std::fs::write(&cache, [0, 1, 2, 3]).unwrap();
+        assert_eq!(inspect_codex_skill_status(&skills_dir, "pov-build-review").state, CodexSkillState::Installed);
+
+        let unknown = skill_dir.join("scripts/custom.py");
+        std::fs::write(&unknown, "print('not a cache')").unwrap();
+        assert_eq!(inspect_codex_skill_status(&skills_dir, "pov-build-review").state, CodexSkillState::ProtectedConflict);
+        let preview = preview_codex_skill_repair_at(&skills_dir, "pov-build-review").unwrap();
+        assert!(preview.unmanaged_entries.iter().any(|entry| entry.relative_path == "scripts/custom.py"));
+        assert!(!preview.unmanaged_entries.iter().any(|entry| entry.relative_path.starts_with("scripts/__pycache__")));
+    }
+
+    #[test]
     fn test_update_with_backup_and_recovery() {
         let _lock = TEST_SERIAL_LOCK.lock().unwrap();
         let dir = tempdir().unwrap();
@@ -1330,6 +2170,7 @@ mod tests {
         let yaml_manifest = get_template_manifest("pov-build-review").unwrap();
         let yaml_file = yaml_manifest.iter().find(|f| f.relative_path == "agents/openai.yaml").unwrap();
         let disp_file = yaml_manifest.iter().find(|f| f.relative_path == "scripts/codex-review-dispatcher.ps1").unwrap();
+        let helper_hash = compute_sha256(b"old helper version");
         let mut mocks = HashMap::new();
         mocks.insert(
             "pov-build-review".to_string(),
@@ -1341,6 +2182,11 @@ mod tests {
                 },
                 yaml_file.clone(),
                 disp_file.clone(),
+                SkillFileManifest {
+                    relative_path: "scripts/plan_cas_helper.py".to_string(),
+                    content: "old helper version".to_string(),
+                    sha256: helper_hash,
+                },
             ]],
         );
         set_test_historical_manifests(Some(mocks));
@@ -1350,6 +2196,7 @@ mod tests {
         // Write historical file to simulate outdated official version
         let skill_md = skills_dir.join("pov-build-review").join("SKILL.md");
         std::fs::write(&skill_md, "old backup version").unwrap();
+        std::fs::write(skills_dir.join("pov-build-review/scripts/plan_cas_helper.py"), "old helper version").unwrap();
         let st_outdated = inspect_codex_skill_status(&skills_dir, "pov-build-review");
         assert_eq!(st_outdated.state, CodexSkillState::UpdateAvailable);
 
@@ -1365,11 +2212,14 @@ mod tests {
         let fake_backup = backups_dir.join("fake-backup");
         std::fs::create_dir_all(&fake_backup).unwrap();
         std::fs::write(fake_backup.join("SKILL.md"), "old backup version").unwrap();
+        std::fs::create_dir_all(fake_backup.join("scripts")).unwrap();
+        std::fs::write(fake_backup.join("scripts/plan_cas_helper.py"), "old helper version").unwrap();
         let journal = SkillTransactionJournal {
             skill_name: "pov-build-review".to_string(),
             backup_dir: fake_backup.to_string_lossy().to_string(),
             started_at: chrono::Utc::now().to_rfc3339(),
             files_replaced: vec!["SKILL.md".to_string()],
+            rollback_expected_sha256: HashMap::new(),
             completed: false,
         };
         std::fs::write(&journal_path, serde_json::to_vec(&journal).unwrap()).unwrap();
@@ -1385,11 +2235,14 @@ mod tests {
         let legacy_backup = skills_dir.join(".poverello_backups").join("legacy-backup");
         std::fs::create_dir_all(&legacy_backup).unwrap();
         std::fs::write(legacy_backup.join("SKILL.md"), "old backup version").unwrap();
+        std::fs::create_dir_all(legacy_backup.join("scripts")).unwrap();
+        std::fs::write(legacy_backup.join("scripts/plan_cas_helper.py"), "old helper version").unwrap();
         let legacy_journal = SkillTransactionJournal {
             skill_name: "pov-build-review".to_string(),
             backup_dir: legacy_backup.to_string_lossy().to_string(),
             started_at: chrono::Utc::now().to_rfc3339(),
             files_replaced: vec!["SKILL.md".to_string()],
+            rollback_expected_sha256: HashMap::new(),
             completed: false,
         };
         std::fs::write(&journal_path, serde_json::to_vec(&legacy_journal).unwrap()).unwrap();
@@ -1874,5 +2727,67 @@ mod tests {
                 "DeepSeek without dsh in PATH must return UNAVAILABLE, got: {stdout}"
             );
         }
+    }
+
+    #[test]
+    fn test_all_three_dispatchers_inherit_deepseek_api_key_without_secret_output() {
+        for skill in ["pov-plan-only", "pov-build-review", "pov-full-cycle"] {
+            let script_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("resources")
+                .join("codex-skills")
+                .join(skill)
+                .join("scripts")
+                .join("codex-review-dispatcher.ps1");
+            let content = std::fs::read_to_string(&script_path)
+                .unwrap_or_else(|e| panic!("Failed to read {skill} dispatcher: {e}"));
+            assert!(
+                content.contains("[System.Environment]::GetEnvironmentVariable(\"DEEPSEEK_API_KEY\", [System.EnvironmentVariableTarget]::User)"),
+                "{skill} dispatcher must resolve DEEPSEEK_API_KEY from User env"
+            );
+            assert!(
+                content.contains("[System.Environment]::GetEnvironmentVariable(\"DEEPSEEK_API_KEY\", [System.EnvironmentVariableTarget]::Machine)"),
+                "{skill} dispatcher must fall back to Machine env for DEEPSEEK_API_KEY"
+            );
+            assert!(
+                !content.contains("Write-Output $gatewayKey") && !content.contains("Write-Host $gatewayKey"),
+                "{skill} dispatcher must never print DEEPSEEK_API_KEY"
+            );
+        }
+    }
+
+    #[test]
+    fn test_legacy_pov_review_settings_preserves_gemini_fields_on_load_and_save() {
+        use crate::codex_review_settings::{get_codex_review_settings_at, save_codex_review_settings_at};
+        let temp_dir = tempfile::tempdir().unwrap();
+        let settings_path = temp_dir.path().join("pov-review-settings.json");
+        let legacy_json = serde_json::json!({
+            "schema_version": 5,
+            "review_mode": "external_only",
+            "reviewers": {
+                "codex": true,
+                "gemini": true,
+                "deepseek": false
+            },
+            "priority_reviewer": "gemini",
+            "gemini_cli_enabled": true,
+            "gemini": {
+                "model": "gemini-2.5-pro"
+            }
+        });
+        std::fs::write(&settings_path, serde_json::to_string_pretty(&legacy_json).unwrap()).unwrap();
+
+        let mut loaded = get_codex_review_settings_at(temp_dir.path())
+            .expect("Legacy Gemini settings must load without error");
+        assert!(loaded.gemini_cli_enabled);
+        assert!(loaded.reviewers.gemini);
+        assert_eq!(loaded.priority_reviewer.as_deref(), Some("gemini"));
+
+        save_codex_review_settings_at(temp_dir.path(), &mut loaded)
+            .expect("Saving loaded settings must succeed");
+        let reloaded = get_codex_review_settings_at(temp_dir.path())
+            .expect("Reloading saved settings must preserve legacy Gemini fields");
+        assert!(reloaded.gemini_cli_enabled);
+        assert!(reloaded.reviewers.gemini);
+        assert_eq!(reloaded.priority_reviewer.as_deref(), Some("gemini"));
     }
 }

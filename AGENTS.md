@@ -44,3 +44,6 @@
 - Keep plans actionable rather than using planning as a substitute for
   implementation. If a plan's assumption fails, capture the evidence and revise
   the smallest affected part instead of restarting the entire plan.
+
+For Windows development and troubleshooting findings (MSVC, WebView2 profiles,
+and ACL observations), consult [`docs/development/windows.md`](docs/development/windows.md).

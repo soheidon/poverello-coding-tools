@@ -597,6 +597,7 @@
         "claude-opus-5": "glm-5.3",
         "claude-sonnet-5": "glm-5.3-flashx",
         "claude-haiku-4-5": "glm-5.3-flash",
+        "glm-5.4": "glm-5.4",
         "glm-5.3": "glm-5.3"
       },
       "visible_models": [
@@ -652,6 +653,10 @@
           "supports_video_base64": false,
           "thinking_mode": "thinking",
           "reasoning_effort": "low"
+        },
+        "glm-5.4": {
+          "upstream_model": "glm-5.4",
+          "visible": false
         },
         "glm-5.3": {
           "upstream_model": "glm-5.3",

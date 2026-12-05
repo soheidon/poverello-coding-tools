@@ -178,7 +178,7 @@ The Windows installer supports 8 languages. Stable builds can check for and inst
 - [Ollama Local Setup & CLI Configuration](docs/OLLAMA_LOCAL.md)
 - [Google Antigravity + Poverello MCP Setup](docs/ANTIGRAVITY_MCP.md)
 - [Configuration Reference (`config.json`)](docs/CONFIGURATION.md)
-- [Development & Verification Guide](docs/DEVELOPMENT.md)
+- [Development & Verification Guide](docs/DEVELOPMENT.md) — includes [Windows development troubleshooting](docs/development/windows.md).
 
 ---
 

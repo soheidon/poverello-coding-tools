@@ -415,6 +415,56 @@ description: Skill description
     const updateBtn = screen.getByTestId("btn-update-pov-plan-only");
     expect(updateBtn).toBeDisabled();
     expect(screen.getByTestId("skill-item-pov-plan-only")).toHaveTextContent("Direct update blocked");
+    expect(screen.getByTestId("btn-repair-pov-plan-only")).toBeEnabled();
+  });
+
+  it("requires preview and explicit selection before repairing a protected skill", async () => {
+    const user = userEvent.setup();
+    let repaired = false;
+    const repairPlan = {
+      skill_name: "pov-plan-only",
+      skill_path: "C:\\Users\\Sohei\\.agents\\skills\\pov-plan-only",
+      plan_sha256: "plan-hash",
+      backup_path: "C:\\Users\\Sohei\\.agents\\backups\\poverello\\updates\\pov-plan-only-backup",
+      files: [{ relative_path: "SKILL.md", action: "replace", installed_sha256: "old-hash", template_sha256: "new-hash" }],
+      unmanaged_entries: [{ relative_path: "notes.txt", is_directory: false, sha256: "extra-hash" }],
+    };
+    mockInvoke.mockImplementation(async (command: string) => {
+      if (command === "get_codex_skills_status") {
+        if (repaired) return dummySkillsStatus;
+        return {
+          ...dummySkillsStatus,
+          skills: [{ ...dummySkillsStatus.skills[0], state: "ProtectedConflict", detail_message: "Protected conflict" }],
+        };
+      }
+      if (command === "get_codex_global_rules_status") return dummyRulesStatus;
+      if (command === "preview_codex_skill_repair") return repairPlan;
+      if (command === "repair_codex_skill") {
+        repaired = true;
+        return { skill: { ...dummySkillsStatus.skills[0], state: "Installed" }, backup_path: repairPlan.backup_path, removed_entries: ["notes.txt"] };
+      }
+      return undefined;
+    });
+
+    render(
+      <LanguageContext.Provider value={{ lang: "ja", setLang: vi.fn() }}>
+        <CodexSkillsRulesPanel />
+      </LanguageContext.Provider>
+    );
+    await user.click(await screen.findByTestId("btn-repair-pov-plan-only"));
+    expect(mockInvoke).toHaveBeenCalledWith("preview_codex_skill_repair", { name: "pov-plan-only" });
+    expect(await screen.findByTestId("modal-repair-codex-skill")).toHaveTextContent("SKILL.md");
+    const confirm = screen.getByTestId("modal-proceed-repair-codex-skill");
+    expect(confirm).toBeDisabled();
+    await user.click(screen.getByRole("checkbox"));
+    expect(confirm).toBeEnabled();
+    await user.click(confirm);
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("repair_codex_skill", {
+      name: "pov-plan-only",
+      expectedPlanSha256: "plan-hash",
+      expectedBackupPath: repairPlan.backup_path,
+      approvedRemoveEntries: ["notes.txt"],
+    }));
   });
 
   it("localizes unmanaged rules notice message in Japanese", async () => {

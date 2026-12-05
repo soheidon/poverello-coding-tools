@@ -426,6 +426,10 @@ pub struct AntigravityGlobalHookDiagnostic {
     pub state: AntigravityGlobalHookDiagnosticState,
     pub plugin_version: Option<String>,
     pub event: Option<String>,
+    pub installed: Option<bool>,
+    pub enabled: Option<bool>,
+    pub has_known_json_defect: Option<bool>,
+    pub version_status: Option<String>,
 }
 
 pub trait AntigravityPluginListRunner: Send + Sync {
@@ -492,6 +496,9 @@ pub struct CliExecOutput {
 
 pub trait AgentOptCliRunner: Send + Sync {
     fn node_version(&self) -> Result<String, String>;
+    fn node_executable(&self) -> Result<PathBuf, String> {
+        Ok(PathBuf::from(if cfg!(windows) { "node.exe" } else { "node" }))
+    }
     fn npm_version(&self) -> Result<String, String>;
     fn install_pinned_cli(
         &self,
@@ -511,6 +518,29 @@ pub struct RealAgentOptCliRunner;
 impl AgentOptCliRunner for RealAgentOptCliRunner {
     fn node_version(&self) -> Result<String, String> {
         run_simple_command("node", &["--version"], 10).map(|o| o.stdout.trim().to_string())
+    }
+
+    fn node_executable(&self) -> Result<PathBuf, String> {
+        let out = run_simple_command("node", &["-e", "process.stdout.write(process.execPath)"], 10)?;
+        if out.exit_code != 0 {
+            return Err(format!(
+                "Failed to resolve Node.js executable (exit {}): {}",
+                out.exit_code,
+                out.stderr.trim()
+            ));
+        }
+        let trimmed = out.stdout.trim();
+        if trimmed.is_empty() {
+            return Err("Resolved Node.js executable path is empty".to_string());
+        }
+        let path = PathBuf::from(trimmed);
+        if !path.is_file() {
+            return Err(format!(
+                "Resolved Node.js executable does not exist: {}",
+                path.display()
+            ));
+        }
+        Ok(path)
     }
 
     fn npm_version(&self) -> Result<String, String> {
@@ -1210,6 +1240,20 @@ fn global_hook_diagnostic(
         state,
         plugin_version,
         event,
+        installed: None,
+        enabled: None,
+        has_known_json_defect: None,
+        version_status: None,
+    }
+}
+
+fn classify_wt_agent_hooks_version_status(version: &str, has_known_json_defect: bool) -> String {
+    if version == "0.1.2" {
+        "defective_v0_1_2".to_string()
+    } else if version == "0.1.3" && !has_known_json_defect {
+        "known_json_fixed_v0_1_3".to_string()
+    } else {
+        "unknown".to_string()
     }
 }
 
@@ -1251,16 +1295,40 @@ fn inspect_global_antigravity_hook_diagnostic_with_platform(
         .into_iter()
         .filter(|plugin| plugin.name == "wt-agent-hooks");
     let Some(plugin) = matches.next() else {
-        return global_hook_diagnostic(State::PluginAbsent, None, None);
+        return AntigravityGlobalHookDiagnostic {
+            installed: Some(false),
+            enabled: Some(false),
+            has_known_json_defect: Some(false),
+            ..global_hook_diagnostic(State::PluginAbsent, None, None)
+        };
     };
     if matches.next().is_some() {
         return global_hook_diagnostic(State::InvalidPluginList, None, None);
     }
-    if !plugin.enabled {
-        return global_hook_diagnostic(State::Disabled, None, None);
-    }
+
+    let base_for_plugin = |state: State,
+                           plugin_version: Option<String>,
+                           event: Option<String>,
+                           has_known_json_defect: Option<bool>,
+                           version_status: Option<String>| {
+        AntigravityGlobalHookDiagnostic {
+            state,
+            plugin_version,
+            event,
+            installed: Some(true),
+            enabled: Some(plugin.enabled),
+            has_known_json_defect,
+            version_status,
+        }
+    };
+
     let Some(reported_path) = plugin.path.as_deref().map(Path::new) else {
-        return global_hook_diagnostic(State::Unverified, plugin.version, None);
+        let state = if plugin.enabled {
+            State::Unverified
+        } else {
+            State::Disabled
+        };
+        return base_for_plugin(state, plugin.version, None, None, None);
     };
     let expected_plugin_dir = home
         .join(".gemini")
@@ -1268,14 +1336,31 @@ fn inspect_global_antigravity_hook_diagnostic_with_platform(
         .join("plugins")
         .join("wt-agent-hooks");
     if !reported_path.is_absolute() || !same_global_path(reported_path, &expected_plugin_dir) {
-        return global_hook_diagnostic(State::UnsafePath, plugin.version, None);
+        let state = if plugin.enabled {
+            State::UnsafePath
+        } else {
+            State::Disabled
+        };
+        return base_for_plugin(state, plugin.version, None, None, None);
     }
     match inspect_safe_path(&home, &expected_plugin_dir) {
         Ok(true) if expected_plugin_dir.is_dir() => {}
         Ok(false) | Ok(true) => {
-            return global_hook_diagnostic(State::Unverified, plugin.version, None);
+            let state = if plugin.enabled {
+                State::Unverified
+            } else {
+                State::Disabled
+            };
+            return base_for_plugin(state, plugin.version, None, None, None);
         }
-        Err(()) => return global_hook_diagnostic(State::UnsafePath, plugin.version, None),
+        Err(()) => {
+            let state = if plugin.enabled {
+                State::UnsafePath
+            } else {
+                State::Disabled
+            };
+            return base_for_plugin(state, plugin.version, None, None, None);
+        }
     }
 
     let metadata_path = expected_plugin_dir.join("intelligent-terminal.json");
@@ -1284,9 +1369,21 @@ fn inspect_global_antigravity_hook_diagnostic_with_platform(
         match inspect_safe_path(&home, path) {
             Ok(true) if path.is_file() => {}
             Ok(false) | Ok(true) => {
-                return global_hook_diagnostic(State::InvalidManifest, plugin.version, None);
+                let state = if plugin.enabled {
+                    State::InvalidManifest
+                } else {
+                    State::Disabled
+                };
+                return base_for_plugin(state, plugin.version, None, None, None);
             }
-            Err(()) => return global_hook_diagnostic(State::UnsafePath, plugin.version, None),
+            Err(()) => {
+                let state = if plugin.enabled {
+                    State::UnsafePath
+                } else {
+                    State::Disabled
+                };
+                return base_for_plugin(state, plugin.version, None, None, None);
+            }
         }
     }
 
@@ -1295,10 +1392,22 @@ fn inspect_global_antigravity_hook_diagnostic_with_platform(
         .and_then(|raw| serde_json::from_str(&raw).ok())
     {
         Some(metadata) => metadata,
-        None => return global_hook_diagnostic(State::InvalidManifest, plugin.version, None),
+        None => {
+            let state = if plugin.enabled {
+                State::InvalidManifest
+            } else {
+                State::Disabled
+            };
+            return base_for_plugin(state, plugin.version, None, None, None);
+        }
     };
     let Some(metadata_version) = metadata.get("version").and_then(serde_json::Value::as_str) else {
-        return global_hook_diagnostic(State::Unverified, plugin.version, None);
+        let state = if plugin.enabled {
+            State::Unverified
+        } else {
+            State::Disabled
+        };
+        return base_for_plugin(state, plugin.version, None, None, None);
     };
     let version = metadata_version.to_string();
     if metadata.get("name").and_then(serde_json::Value::as_str) != Some("wt-agent-hooks")
@@ -1311,7 +1420,12 @@ fn inspect_global_antigravity_hook_diagnostic_with_platform(
             .as_deref()
             .is_some_and(|listed| listed != metadata_version)
     {
-        return global_hook_diagnostic(State::Unverified, Some(version), None);
+        let state = if plugin.enabled {
+            State::Unverified
+        } else {
+            State::Disabled
+        };
+        return base_for_plugin(state, Some(version), None, None, None);
     }
 
     let hooks: serde_json::Value = match std::fs::read_to_string(&hooks_path)
@@ -1319,7 +1433,14 @@ fn inspect_global_antigravity_hook_diagnostic_with_platform(
         .and_then(|raw| serde_json::from_str(&raw).ok())
     {
         Some(hooks) => hooks,
-        None => return global_hook_diagnostic(State::InvalidManifest, Some(version), None),
+        None => {
+            let state = if plugin.enabled {
+                State::InvalidManifest
+            } else {
+                State::Disabled
+            };
+            return base_for_plugin(state, Some(version), None, None, None);
+        }
     };
     let has_quote_sensitive_pre_tool_use = hooks
         .get("wt-agent-hooks")
@@ -1350,14 +1471,39 @@ fn inspect_global_antigravity_hook_diagnostic_with_platform(
                     })
             })
         });
-    if has_quote_sensitive_pre_tool_use && metadata_version == "0.1.2" {
-        global_hook_diagnostic(
+    let version_status =
+        classify_wt_agent_hooks_version_status(metadata_version, has_quote_sensitive_pre_tool_use);
+    let event = if has_quote_sensitive_pre_tool_use {
+        Some("PreToolUse".to_string())
+    } else {
+        None
+    };
+
+    if !plugin.enabled {
+        return base_for_plugin(
+            State::Disabled,
+            Some(version),
+            event,
+            Some(has_quote_sensitive_pre_tool_use),
+            Some(version_status),
+        );
+    }
+    if has_quote_sensitive_pre_tool_use {
+        base_for_plugin(
             State::RiskPatternDetected,
             Some(version),
-            Some("PreToolUse".to_string()),
+            event,
+            Some(true),
+            Some(version_status),
         )
     } else {
-        global_hook_diagnostic(State::Unverified, Some(version), None)
+        base_for_plugin(
+            State::Unverified,
+            Some(version),
+            None,
+            Some(false),
+            Some(version_status),
+        )
     }
 }
 
@@ -1899,38 +2045,50 @@ where
         ));
     }
 
-    if let Err(reg_err) = register_fn(settings_file, &ws) {
+    let rollback_init_files = || {
         let mut cleanup_errs = Vec::new();
-        let plugin_manifest = plugin_dir.join("plugin.json");
-        if plugin_manifest.is_file() {
-            if let Err(e) = std::fs::remove_file(&plugin_manifest) {
-                cleanup_errs.push(format!(
-                    "failed to remove {}: {e}",
-                    plugin_manifest.display()
-                ));
-            }
-        }
-        let hooks_manifest = plugin_dir.join("hooks.json");
-        if hooks_manifest.is_file() {
-            if let Err(e) = std::fs::remove_file(&hooks_manifest) {
-                cleanup_errs.push(format!(
-                    "failed to remove {}: {e}",
-                    hooks_manifest.display()
-                ));
+        for p in [
+            plugin_dir.join("plugin.json"),
+            plugin_dir.join("hooks.json"),
+            plugin_dir.join("mcp_config.json"),
+            config_dir.join("config.json"),
+        ] {
+            if p.is_file() {
+                if let Err(e) = std::fs::remove_file(&p) {
+                    cleanup_errs.push(format!("failed to remove {}: {e}", p.display()));
+                }
             }
         }
         if plugin_dir.is_dir() && !dir_has_entries(&plugin_dir) {
             let _ = std::fs::remove_dir(&plugin_dir);
         }
-        let config_file = config_dir.join("config.json");
-        if config_file.is_file() {
-            if let Err(e) = std::fs::remove_file(&config_file) {
-                cleanup_errs.push(format!("failed to remove {}: {e}", config_file.display()));
-            }
-        }
         if config_dir.is_dir() && !dir_has_entries(&config_dir) {
             let _ = std::fs::remove_dir(&config_dir);
         }
+        cleanup_errs
+    };
+
+    let norm_res: Result<(), String> = (|| {
+        let node_exe = runner.node_executable()?;
+        normalize_agent_opt_hooks_file(&ws, &node_exe, &cli_entry)?;
+        normalize_agent_opt_mcp_file(&ws, &node_exe, &cli_entry)?;
+        Ok(())
+    })();
+    if let Err(norm_err) = norm_res {
+        let cleanup_errs = rollback_init_files();
+        if cleanup_errs.is_empty() {
+            return Err(format!(
+                "Failed to normalize AgentOpt hooks/MCP after init ({norm_err}); rolled back initialized AgentOpt files."
+            ));
+        }
+        return Err(format!(
+            "Failed to normalize AgentOpt hooks/MCP after init ({norm_err}); cleanup incomplete: {}",
+            cleanup_errs.join("; ")
+        ));
+    }
+
+    if let Err(reg_err) = register_fn(settings_file, &ws) {
+        let cleanup_errs = rollback_init_files();
         if cleanup_errs.is_empty() {
             return Err(format!(
                 "Failed to register workspace after init ({reg_err}); rolled back initialized AgentOpt files."
@@ -1955,12 +2113,72 @@ where
     Ok(insp)
 }
 
+fn normalize_and_rollback_hooks_and_mcp_with<RH, RM>(
+    ws: &Path,
+    node_exe: &Path,
+    cli_entry: &Path,
+    hooks_backup: &[u8],
+    mcp_backup: Option<&[u8]>,
+    context: &str,
+    mut restore_hooks: RH,
+    mut restore_mcp: RM,
+) -> Result<(), String>
+where
+    RH: FnMut(&Path, &[u8]) -> Result<(), String>,
+    RM: FnMut(&Path, Option<&[u8]>) -> Result<(), String>,
+{
+    let norm_res: Result<(), String> = (|| {
+        normalize_agent_opt_hooks_file(ws, node_exe, cli_entry)?;
+        normalize_agent_opt_mcp_file(ws, node_exe, cli_entry)?;
+        Ok(())
+    })();
+    if let Err(err) = norm_res {
+        let mut rb_errors = Vec::new();
+        if let Err(rb_err) = restore_hooks(ws, hooks_backup) {
+            rb_errors.push(format!("hooks rollback failed: {rb_err}"));
+        }
+        if let Err(rb_err) = restore_mcp(ws, mcp_backup) {
+            rb_errors.push(format!("mcp_config rollback failed: {rb_err}"));
+        }
+        if rb_errors.is_empty() {
+            return Err(format!("{context} ({err})"));
+        }
+        return Err(format!(
+            "{context} ({err}); rollback incomplete: {}",
+            rb_errors.join("; ")
+        ));
+    }
+    Ok(())
+}
+
 pub fn adopt_agent_opt_workspace_at(
     settings_file: &Path,
     cli_dir: &Path,
     workspace_raw: &str,
     runner: &dyn AgentOptCliRunner,
 ) -> Result<AgentOptWorkspaceInspection, String> {
+    adopt_agent_opt_workspace_with_restore(
+        settings_file,
+        cli_dir,
+        workspace_raw,
+        runner,
+        restore_agent_opt_hooks,
+        restore_agent_opt_mcp,
+    )
+}
+
+fn adopt_agent_opt_workspace_with_restore<RH, RM>(
+    settings_file: &Path,
+    cli_dir: &Path,
+    workspace_raw: &str,
+    runner: &dyn AgentOptCliRunner,
+    restore_hooks: RH,
+    restore_mcp: RM,
+) -> Result<AgentOptWorkspaceInspection, String>
+where
+    RH: FnMut(&Path, &[u8]) -> Result<(), String>,
+    RM: FnMut(&Path, Option<&[u8]>) -> Result<(), String>,
+{
     let _lock = ENGINE_TRANSITION_LOCK
         .lock()
         .map_err(|e| format!("Mutex poisoned: {e}"))?;
@@ -1979,7 +2197,81 @@ pub fn adopt_agent_opt_workspace_at(
                 .to_string(),
         );
     }
+    let cli_entry = require_supported_cli_entry(cli_dir, runner)?;
+    let node_exe = runner.node_executable()?;
+    let hooks_backup = backup_agent_opt_hooks(&ws)?;
+    let mcp_backup = backup_agent_opt_mcp(&ws)?;
+    normalize_and_rollback_hooks_and_mcp_with(
+        &ws,
+        &node_exe,
+        &cli_entry,
+        &hooks_backup,
+        mcp_backup.as_deref(),
+        "Cannot adopt workspace: failed to normalize AgentOpt hooks/MCP",
+        restore_hooks,
+        restore_mcp,
+    )?;
     register_workspace_in_settings(settings_file, &ws)?;
+    let refreshed_cli = inspect_cli_info(cli_dir, runner);
+    Ok(inspect_workspace_read_only(&ws, true, &refreshed_cli))
+}
+
+/// Explicit repair path for an already-initialized/enabled workspace whose hooks.json or
+/// mcp_config.json still contains legacy npx/npm or stale managed CLI commands.
+pub fn repair_agent_opt_workspace_at(
+    settings_file: &Path,
+    cli_dir: &Path,
+    workspace_raw: &str,
+    runner: &dyn AgentOptCliRunner,
+) -> Result<AgentOptWorkspaceInspection, String> {
+    repair_agent_opt_workspace_with_restore(
+        settings_file,
+        cli_dir,
+        workspace_raw,
+        runner,
+        restore_agent_opt_hooks,
+        restore_agent_opt_mcp,
+    )
+}
+
+fn repair_agent_opt_workspace_with_restore<RH, RM>(
+    settings_file: &Path,
+    cli_dir: &Path,
+    workspace_raw: &str,
+    runner: &dyn AgentOptCliRunner,
+    restore_hooks: RH,
+    restore_mcp: RM,
+) -> Result<AgentOptWorkspaceInspection, String>
+where
+    RH: FnMut(&Path, &[u8]) -> Result<(), String>,
+    RM: FnMut(&Path, Option<&[u8]>) -> Result<(), String>,
+{
+    let _lock = ENGINE_TRANSITION_LOCK
+        .lock()
+        .map_err(|e| format!("Mutex poisoned: {e}"))?;
+    let ws = canonicalize_workspace_path(workspace_raw)?;
+    let settings = load_nerf_engine_settings(settings_file)?;
+    if !is_workspace_registered(&settings, &ws) {
+        return Err(
+            "Cannot repair unregistered AgentOpt workspace. Adopt or initialize it first."
+                .to_string(),
+        );
+    }
+    let cli_entry = require_supported_cli_entry(cli_dir, runner)?;
+    let node_exe = runner.node_executable()?;
+    let hooks_backup = backup_agent_opt_hooks(&ws)?;
+    let mcp_backup = backup_agent_opt_mcp(&ws)?;
+    normalize_and_rollback_hooks_and_mcp_with(
+        &ws,
+        &node_exe,
+        &cli_entry,
+        &hooks_backup,
+        mcp_backup.as_deref(),
+        "Failed to repair AgentOpt workspace hooks/MCP",
+        restore_hooks,
+        restore_mcp,
+    )?;
+    let cli = inspect_cli_info(cli_dir, runner);
     Ok(inspect_workspace_read_only(&ws, true, &cli))
 }
 
@@ -2177,6 +2469,356 @@ fn restore_agent_opt_hooks(ws: &Path, bytes: &[u8]) -> Result<(), String> {
         return Err("AgentOpt hooks rollback verification mismatch".to_string());
     }
     Ok(())
+}
+
+const AGENT_OPT_HOOK_EVENTS: [&str; 4] = ["PreInvocation", "PreToolUse", "PostToolUse", "Stop"];
+
+fn validate_safe_command_path(path: &Path, label: &str) -> Result<String, String> {
+    let raw = path.to_string_lossy().to_string();
+    if raw.trim().is_empty() {
+        return Err(format!("{label} path cannot be empty"));
+    }
+    if raw.contains('"')
+        || raw.contains('%')
+        || raw.contains('\r')
+        || raw.contains('\n')
+        || raw.contains('\0')
+    {
+        return Err(format!(
+            "{label} path contains unsupported quote, expansion, or control character: {}",
+            raw
+        ));
+    }
+    Ok(raw)
+}
+
+fn build_managed_agent_opt_hook_command(
+    node_exe: &Path,
+    cli_entry: &Path,
+    event: &str,
+) -> Result<String, String> {
+    if !AGENT_OPT_HOOK_EVENTS.contains(&event) {
+        return Err(format!("Unsupported AgentOpt hook event '{event}'"));
+    }
+    let node_str = validate_safe_command_path(node_exe, "Node.js executable")?;
+    let cli_str = validate_safe_command_path(cli_entry, "AgentOpt CLI entrypoint")?;
+    Ok(format!(
+        "\"{node_str}\" \"{cli_str}\" hook --platform google-antigravity --event {event}"
+    ))
+}
+
+fn is_known_managed_agent_opt_hook_command(command: &str, event: &str) -> bool {
+    let trimmed = command.trim();
+    let expected_suffix = format!("hook --platform google-antigravity --event {event}");
+    if trimmed == format!("npx agent-opt {expected_suffix}")
+        || trimmed == format!("npx.cmd agent-opt {expected_suffix}")
+        || trimmed == format!("npx --no-install agent-opt {expected_suffix}")
+    {
+        return true;
+    }
+    if let Some(prefix) = trimmed.strip_suffix(&expected_suffix) {
+        let prefix_norm = prefix.replace('\\', "/");
+        if prefix_norm.contains("agent-opt/dist/cli/index.js") {
+            return true;
+        }
+    }
+    false
+}
+
+fn atomic_replace_plugin_file(target: &Path, updated: &[u8], label: &str) -> Result<(), String> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| format!("{label} has no parent directory"))?;
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let temp = parent.join(format!(".{file_name}.tmp-{}", uuid::Uuid::new_v4()));
+    std::fs::write(&temp, updated)
+        .map_err(|e| format!("Failed to write temporary {label}: {e}"))?;
+    #[cfg(windows)]
+    {
+        let swap = parent.join(format!(".{file_name}.swap-{}", uuid::Uuid::new_v4()));
+        replace_via_swap_with_rename(&temp, target, &swap, |src, dst| std::fs::rename(src, dst))?;
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::rename(&temp, target).map_err(|e| {
+            let _ = std::fs::remove_file(&temp);
+            format!("Failed to replace {label}: {e}")
+        })?;
+    }
+    Ok(())
+}
+
+fn normalize_agent_opt_hooks_file(
+    ws: &Path,
+    node_exe: &Path,
+    cli_entry: &Path,
+) -> Result<bool, String> {
+    let hooks_file = agent_opt_hooks_file(ws);
+    validate_agent_opt_hook_parent_dirs(&hooks_file)?;
+    let metadata = std::fs::symlink_metadata(&hooks_file)
+        .map_err(|e| format!("Failed to inspect AgentOpt hooks.json: {e}"))?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err("AgentOpt hooks.json is not a regular file".to_string());
+    }
+    let bytes = std::fs::read(&hooks_file)
+        .map_err(|e| format!("Failed to read AgentOpt hooks.json: {e}"))?;
+    let mut value: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("AgentOpt hooks.json is malformed: {e}"))?;
+
+    let mut expected_by_event = std::collections::HashMap::new();
+    for event in AGENT_OPT_HOOK_EVENTS {
+        expected_by_event.insert(
+            event,
+            build_managed_agent_opt_hook_command(node_exe, cli_entry, event)?,
+        );
+    }
+
+    let group = value
+        .as_object_mut()
+        .and_then(|root| root.get_mut("agent-opt"))
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or_else(|| "AgentOpt hook group is missing or invalid".to_string())?;
+
+    let mut changed = false;
+    for event in AGENT_OPT_HOOK_EVENTS {
+        let Some(entries) = group.get_mut(event).and_then(serde_json::Value::as_array_mut) else {
+            continue;
+        };
+        let expected_cmd = expected_by_event[event].as_str();
+        let is_grouped = matches!(event, "PreToolUse" | "PostToolUse");
+        for entry in entries {
+            if is_grouped {
+                if let Some(handlers) = entry.get_mut("hooks").and_then(serde_json::Value::as_array_mut) {
+                    for handler in handlers {
+                        if let Some(obj) = handler.as_object_mut() {
+                            let is_cmd = obj
+                                .get("type")
+                                .and_then(serde_json::Value::as_str)
+                                .is_none_or(|t| t == "command");
+                            if is_cmd {
+                                if let Some(cmd) = obj.get("command").and_then(serde_json::Value::as_str) {
+                                    if is_known_managed_agent_opt_hook_command(cmd, event)
+                                        && cmd != expected_cmd
+                                    {
+                                        obj.insert(
+                                            "command".to_string(),
+                                            serde_json::Value::String(expected_cmd.to_string()),
+                                        );
+                                        changed = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if let Some(obj) = entry.as_object_mut() {
+                let is_cmd = obj
+                    .get("type")
+                    .and_then(serde_json::Value::as_str)
+                    .is_none_or(|t| t == "command");
+                if is_cmd {
+                    if let Some(cmd) = obj.get("command").and_then(serde_json::Value::as_str) {
+                        if is_known_managed_agent_opt_hook_command(cmd, event)
+                            && cmd != expected_cmd
+                        {
+                            obj.insert(
+                                "command".to_string(),
+                                serde_json::Value::String(expected_cmd.to_string()),
+                            );
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if !changed {
+        return Ok(false);
+    }
+
+    let updated = serde_json::to_vec_pretty(&value)
+        .map_err(|e| format!("Failed to serialize normalized AgentOpt hooks.json: {e}"))?;
+    atomic_replace_plugin_file(&hooks_file, &updated, "AgentOpt hooks.json")?;
+
+    // Readback verification
+    let verify_bytes = std::fs::read(&hooks_file)
+        .map_err(|e| format!("Failed to verify normalized AgentOpt hooks.json: {e}"))?;
+    let verified: serde_json::Value = serde_json::from_slice(&verify_bytes)
+        .map_err(|e| format!("Normalized AgentOpt hooks.json failed JSON verification: {e}"))?;
+    let v_group = verified
+        .as_object()
+        .and_then(|r| r.get("agent-opt"))
+        .and_then(serde_json::Value::as_object)
+        .ok_or_else(|| "Normalized AgentOpt hooks.json missing 'agent-opt' group".to_string())?;
+    for event in AGENT_OPT_HOOK_EVENTS {
+        let Some(entries) = v_group.get(event).and_then(serde_json::Value::as_array) else {
+            continue;
+        };
+        let expected_cmd = expected_by_event[event].as_str();
+        let is_grouped = matches!(event, "PreToolUse" | "PostToolUse");
+        for entry in entries {
+            let handlers: Vec<&serde_json::Value> = if is_grouped {
+                entry
+                    .get("hooks")
+                    .and_then(serde_json::Value::as_array)
+                    .map(|a| a.iter().collect())
+                    .unwrap_or_default()
+            } else {
+                vec![entry]
+            };
+            for h in handlers {
+                if let Some(cmd) = h.get("command").and_then(serde_json::Value::as_str) {
+                    if is_known_managed_agent_opt_hook_command(cmd, event) && cmd != expected_cmd {
+                        return Err(format!(
+                            "Normalized AgentOpt hooks.json verification mismatch for {event}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn agent_opt_mcp_file(ws: &Path) -> PathBuf {
+    ws.join(".agents")
+        .join("plugins")
+        .join("agent-opt")
+        .join("mcp_config.json")
+}
+
+fn backup_agent_opt_mcp(ws: &Path) -> Result<Option<Vec<u8>>, String> {
+    let mcp_file = agent_opt_mcp_file(ws);
+    if !mcp_file.exists() {
+        return Ok(None);
+    }
+    validate_agent_opt_hook_parent_dirs(&mcp_file)?;
+    let metadata = std::fs::symlink_metadata(&mcp_file)
+        .map_err(|e| format!("Failed to inspect AgentOpt mcp_config.json: {e}"))?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err("AgentOpt mcp_config.json is not a regular file".to_string());
+    }
+    let bytes = std::fs::read(&mcp_file)
+        .map_err(|e| format!("Failed to read AgentOpt mcp_config.json for backup: {e}"))?;
+    Ok(Some(bytes))
+}
+
+fn restore_agent_opt_mcp(ws: &Path, bytes: Option<&[u8]>) -> Result<(), String> {
+    let Some(bytes) = bytes else {
+        return Ok(());
+    };
+    let mcp_file = agent_opt_mcp_file(ws);
+    validate_agent_opt_hook_parent_dirs(&mcp_file)?;
+    atomic_replace_plugin_file(&mcp_file, bytes, "AgentOpt mcp_config.json")?;
+    if std::fs::read(&mcp_file)
+        .map_err(|e| format!("Failed to verify AgentOpt mcp_config.json rollback: {e}"))?
+        != bytes
+    {
+        return Err("AgentOpt mcp_config.json rollback verification mismatch".to_string());
+    }
+    Ok(())
+}
+
+fn is_known_managed_agent_opt_mcp_entry(entry: &serde_json::Map<String, serde_json::Value>) -> bool {
+    let Some(cmd) = entry.get("command").and_then(serde_json::Value::as_str) else {
+        return false;
+    };
+    let Some(args) = entry.get("args").and_then(serde_json::Value::as_array) else {
+        return false;
+    };
+    let arg_strs: Vec<&str> = args
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .collect();
+    if arg_strs.len() != args.len() {
+        return false;
+    }
+    if (cmd == "npx" || cmd == "npx.cmd") && arg_strs == ["agent-opt", "mcp"] {
+        return true;
+    }
+    if arg_strs.len() == 2 && arg_strs[1] == "mcp" {
+        let norm = arg_strs[0].replace('\\', "/");
+        if norm.ends_with("agent-opt/dist/cli/index.js") {
+            return true;
+        }
+    }
+    false
+}
+
+fn normalize_agent_opt_mcp_file(
+    ws: &Path,
+    node_exe: &Path,
+    cli_entry: &Path,
+) -> Result<bool, String> {
+    let mcp_file = agent_opt_mcp_file(ws);
+    if !mcp_file.exists() {
+        return Ok(false);
+    }
+    validate_agent_opt_hook_parent_dirs(&mcp_file)?;
+    let metadata = std::fs::symlink_metadata(&mcp_file)
+        .map_err(|e| format!("Failed to inspect AgentOpt mcp_config.json: {e}"))?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err("AgentOpt mcp_config.json is not a regular file".to_string());
+    }
+    let bytes = std::fs::read(&mcp_file)
+        .map_err(|e| format!("Failed to read AgentOpt mcp_config.json: {e}"))?;
+    let mut value: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("AgentOpt mcp_config.json is malformed: {e}"))?;
+    let Some(server) = value
+        .as_object_mut()
+        .and_then(|r| r.get_mut("mcpServers"))
+        .and_then(serde_json::Value::as_object_mut)
+        .and_then(|m| m.get_mut("agent-opt"))
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return Ok(false);
+    };
+
+    if !is_known_managed_agent_opt_mcp_entry(server) {
+        return Ok(false);
+    }
+
+    let node_str = validate_safe_command_path(node_exe, "Node.js executable")?;
+    let cli_str = validate_safe_command_path(cli_entry, "AgentOpt CLI entrypoint")?;
+    let expected_args = vec![
+        serde_json::Value::String(cli_str.clone()),
+        serde_json::Value::String("mcp".to_string()),
+    ];
+    let already_matches = server.get("command").and_then(serde_json::Value::as_str)
+        == Some(node_str.as_str())
+        && server.get("args").and_then(serde_json::Value::as_array) == Some(&expected_args);
+    if already_matches {
+        return Ok(false);
+    }
+
+    server.insert("command".to_string(), serde_json::Value::String(node_str.clone()));
+    server.insert("args".to_string(), serde_json::Value::Array(expected_args.clone()));
+
+    let updated = serde_json::to_vec_pretty(&value)
+        .map_err(|e| format!("Failed to serialize normalized AgentOpt mcp_config.json: {e}"))?;
+    atomic_replace_plugin_file(&mcp_file, &updated, "AgentOpt mcp_config.json")?;
+
+    let verify_bytes = std::fs::read(&mcp_file)
+        .map_err(|e| format!("Failed to verify normalized AgentOpt mcp_config.json: {e}"))?;
+    let verified: serde_json::Value = serde_json::from_slice(&verify_bytes)
+        .map_err(|e| format!("Normalized AgentOpt mcp_config.json failed JSON verification: {e}"))?;
+    let v_server = verified
+        .as_object()
+        .and_then(|r| r.get("mcpServers"))
+        .and_then(serde_json::Value::as_object)
+        .and_then(|m| m.get("agent-opt"))
+        .and_then(serde_json::Value::as_object)
+        .ok_or_else(|| "Normalized AgentOpt mcp_config.json missing agent-opt server".to_string())?;
+    if v_server.get("command").and_then(serde_json::Value::as_str) != Some(node_str.as_str())
+        || v_server.get("args").and_then(serde_json::Value::as_array) != Some(&expected_args)
+    {
+        return Err("Normalized AgentOpt mcp_config.json verification mismatch".to_string());
+    }
+    Ok(true)
 }
 
 fn agent_opt_workspace_config_enabled(inspection: &AgentOptWorkspaceInspection) -> bool {
@@ -2622,7 +3264,7 @@ fn rollback_agentopt_switch(
 }
 
 fn rollback_agentopt_bulk_switch(
-    changed_workspaces: Vec<(PathBuf, AgentOptWorkspaceState, Vec<u8>, Vec<u8>)>,
+    changed_workspaces: Vec<(PathBuf, AgentOptWorkspaceState, Vec<u8>, Vec<u8>, Option<Vec<u8>>)>,
     rule_rollback_bytes: &Option<Vec<u8>>,
     expected_rule_state: PovDirectFileState,
     rules_dir: &Path,
@@ -2630,27 +3272,39 @@ fn rollback_agentopt_bulk_switch(
     cli: &AgentOptCliInfo,
 ) -> Vec<String> {
     let mut errors = Vec::new();
-    for (workspace, expected_state, bytes, hooks_bytes) in changed_workspaces.into_iter().rev() {
+    for (workspace, expected_state, bytes, hooks_bytes, mcp_bytes) in
+        changed_workspaces.into_iter().rev()
+    {
+        let mut ws_ok = true;
         if let Err(error) = restore_agent_opt_config_bytes(&workspace, &bytes) {
             errors.push(format!(
                 "{}: workspace rollback failed: {error}",
                 workspace.display()
             ));
-            continue;
+            ws_ok = false;
         }
         if let Err(error) = restore_agent_opt_hooks(&workspace, &hooks_bytes) {
             errors.push(format!(
                 "{}: hooks rollback failed: {error}",
                 workspace.display()
             ));
-            continue;
+            ws_ok = false;
         }
-        let observed = inspect_workspace_read_only(&workspace, true, cli).state;
-        if observed != expected_state {
+        if let Err(error) = restore_agent_opt_mcp(&workspace, mcp_bytes.as_deref()) {
             errors.push(format!(
-                "{}: workspace rollback verification mismatch (expected {expected_state:?}, observed {observed:?})",
+                "{}: mcp_config rollback failed: {error}",
                 workspace.display()
             ));
+            ws_ok = false;
+        }
+        if ws_ok {
+            let observed = inspect_workspace_read_only(&workspace, true, cli).state;
+            if observed != expected_state {
+                errors.push(format!(
+                    "{}: workspace rollback verification mismatch (expected {expected_state:?}, observed {observed:?})",
+                    workspace.display()
+                ));
+            }
         }
     }
     if let Some(bytes) = rule_rollback_bytes {
@@ -2737,7 +3391,45 @@ where
     )
 }
 
+fn format_bulk_rollback_error(cause: &str, rollback_errors: Vec<String>) -> String {
+    if rollback_errors.is_empty() {
+        format!("{cause}; all workspace and Rule state was rolled back.")
+    } else {
+        format!("{cause}; rollback incomplete: {}", rollback_errors.join("; "))
+    }
+}
+
 fn switch_nerf_engine_locked_with_project_slots_and_hooks<F, B>(
+    settings_file: &Path,
+    cli_dir: &Path,
+    rules_dir: &Path,
+    skill_file: &Path,
+    target_engine: NerfEngine,
+    project_slots: &[crate::plan_manager::ProjectPlanSlot],
+    runner: &dyn AgentOptCliRunner,
+    save_fn: F,
+    backup_fn: B,
+) -> Result<EngineTransitionResult, String>
+where
+    F: FnMut(&Path, &NerfEngineSettings) -> Result<(), String>,
+    B: FnMut(&Path) -> Result<Option<Vec<u8>>, String>,
+{
+    switch_nerf_engine_locked_with_project_slots_and_rollback(
+        settings_file,
+        cli_dir,
+        rules_dir,
+        skill_file,
+        target_engine,
+        project_slots,
+        runner,
+        save_fn,
+        backup_fn,
+        set_agent_opt_hook_group_enabled,
+        rollback_agentopt_bulk_switch,
+    )
+}
+
+fn switch_nerf_engine_locked_with_project_slots_and_rollback<F, B, H, RB>(
     settings_file: &Path,
     cli_dir: &Path,
     rules_dir: &Path,
@@ -2747,10 +3439,21 @@ fn switch_nerf_engine_locked_with_project_slots_and_hooks<F, B>(
     runner: &dyn AgentOptCliRunner,
     mut save_fn: F,
     mut backup_fn: B,
+    mut hooks_enabled_fn: H,
+    mut rollback_fn: RB,
 ) -> Result<EngineTransitionResult, String>
 where
     F: FnMut(&Path, &NerfEngineSettings) -> Result<(), String>,
     B: FnMut(&Path) -> Result<Option<Vec<u8>>, String>,
+    H: FnMut(&Path, bool) -> Result<(), String>,
+    RB: FnMut(
+        Vec<(PathBuf, AgentOptWorkspaceState, Vec<u8>, Vec<u8>, Option<Vec<u8>>)>,
+        &Option<Vec<u8>>,
+        PovDirectFileState,
+        &Path,
+        &Path,
+        &AgentOptCliInfo,
+    ) -> Vec<String>,
 {
     let mut settings = load_nerf_engine_settings(settings_file)?;
     let cli = inspect_cli_info(cli_dir, runner);
@@ -2852,6 +3555,11 @@ where
             } else {
                 None
             };
+            let node_exe = if cli_entry.is_some() {
+                Some(runner.node_executable()?)
+            } else {
+                None
+            };
 
             let mut transition_steps: Vec<(
                 PathBuf,
@@ -2859,6 +3567,7 @@ where
                 AgentOptWorkspaceState,
                 Vec<u8>,
                 Vec<u8>,
+                Option<Vec<u8>>,
             )> = Vec::new();
             let mut registered_paths = std::collections::HashSet::new();
             let mut transition_paths = std::collections::HashSet::new();
@@ -2910,12 +3619,14 @@ where
                         )
                     })?;
                     let hooks_backup = backup_agent_opt_hooks(&workspace)?;
+                    let mcp_backup = backup_agent_opt_mcp(&workspace)?;
                     transition_steps.push((
                         workspace,
                         inspection.state,
                         AgentOptWorkspaceState::Disabled,
                         bytes,
                         hooks_backup,
+                        mcp_backup,
                     ));
                 }
             }
@@ -2969,11 +3680,7 @@ where
                     ));
                 }
                 let key = normalize_workspace_key(workspace);
-                if target_engine == NerfEngine::Agentopt
-                    && (!agent_opt_workspace_config_enabled(&inspection)
-                        || inspection.hooks_enabled != Some(true))
-                    && transition_paths.insert(key)
-                {
+                if target_engine == NerfEngine::Agentopt && transition_paths.insert(key) {
                     let bytes = backup_fn(workspace)?.ok_or_else(|| {
                         format!(
                             "Cannot switch to AgentOpt: .agent-opt/config.json missing for backup in '{}'",
@@ -2981,12 +3688,14 @@ where
                         )
                     })?;
                     let hooks_backup = backup_agent_opt_hooks(workspace)?;
+                    let mcp_backup = backup_agent_opt_mcp(workspace)?;
                     transition_steps.push((
                         workspace.clone(),
                         inspection.state,
                         AgentOptWorkspaceState::Enabled,
                         bytes,
                         hooks_backup,
+                        mcp_backup,
                     ));
                 }
             }
@@ -3010,7 +3719,8 @@ where
             }
 
             let mut changed_workspaces = Vec::new();
-            for (workspace, previous_state, desired_state, backup, hooks_backup) in transition_steps
+            for (workspace, previous_state, desired_state, backup, hooks_backup, mcp_backup) in
+                transition_steps
             {
                 // Record before invoking the CLI because a failed command may
                 // still have partially changed the workspace config.
@@ -3019,6 +3729,7 @@ where
                     previous_state,
                     backup,
                     hooks_backup.clone(),
+                    mcp_backup,
                 ));
                 let workspace_arg = workspace.to_string_lossy().to_string();
                 let action = if desired_state == AgentOptWorkspaceState::Enabled {
@@ -3029,9 +3740,17 @@ where
                 let Some(cli_entry) = cli_entry.as_deref() else {
                     return Err("Cannot disable a previously enabled AgentOpt workspace because the AgentOpt CLI is unavailable.".to_string());
                 };
-                if desired_state == AgentOptWorkspaceState::Disabled {
-                    if let Err(error) = set_agent_opt_hook_group_enabled(&workspace, false) {
-                        let _ = rollback_agentopt_bulk_switch(
+                if desired_state == AgentOptWorkspaceState::Enabled {
+                    let Some(node_path) = node_exe.as_deref() else {
+                        return Err("Node.js executable path could not be resolved.".to_string());
+                    };
+                    let norm_res: Result<(), String> = (|| {
+                        normalize_agent_opt_hooks_file(&workspace, node_path, cli_entry)?;
+                        normalize_agent_opt_mcp_file(&workspace, node_path, cli_entry)?;
+                        Ok(())
+                    })();
+                    if let Err(norm_err) = norm_res {
+                        let rollback_errors = rollback_agentopt_bulk_switch(
                             changed_workspaces,
                             &rule_rollback_bytes,
                             pre_rule.state,
@@ -3039,9 +3758,35 @@ where
                             skill_file,
                             &cli,
                         );
+                        if rollback_errors.is_empty() {
+                            return Err(format!(
+                                "Failed to normalize AgentOpt hooks/MCP in '{}': {norm_err}; all workspace and Rule state was rolled back.",
+                                workspace.display()
+                            ));
+                        }
                         return Err(format!(
-                            "Failed to disable AgentOpt hooks in '{}': {error}",
-                            workspace.display()
+                            "Failed to normalize AgentOpt hooks/MCP in '{}': {norm_err}; rollback incomplete: {}",
+                            workspace.display(),
+                            rollback_errors.join("; ")
+                        ));
+                    }
+                }
+                if desired_state == AgentOptWorkspaceState::Disabled {
+                    if let Err(error) = hooks_enabled_fn(&workspace, false) {
+                        let rollback_errors = rollback_fn(
+                            changed_workspaces,
+                            &rule_rollback_bytes,
+                            pre_rule.state,
+                            rules_dir,
+                            skill_file,
+                            &cli,
+                        );
+                        return Err(format_bulk_rollback_error(
+                            &format!(
+                                "Failed to disable AgentOpt hooks in '{}': {error}",
+                                workspace.display()
+                            ),
+                            rollback_errors,
                         ));
                     }
                 }
@@ -3051,7 +3796,7 @@ where
                 );
                 let hook_update = if command_ok && desired_state == AgentOptWorkspaceState::Enabled
                 {
-                    set_agent_opt_hook_group_enabled(&workspace, true)
+                    hooks_enabled_fn(&workspace, true)
                 } else {
                     Ok(())
                 };
@@ -3642,7 +4387,7 @@ mod tests {
     use super::*;
     use std::sync::Mutex as StdMutex;
 
-    struct MockCliRunner {
+    pub(super) struct MockCliRunner {
         node_ver: Result<String, String>,
         npm_ver: Result<String, String>,
         installed_version: String,
@@ -3651,7 +4396,7 @@ mod tests {
     }
 
     impl MockCliRunner {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             Self {
                 node_ver: Ok("v22.11.0".to_string()),
                 npm_ver: Ok("10.9.0".to_string()),
@@ -5652,7 +6397,7 @@ mod global_hook_diagnostic_tests {
     #[test]
     fn unknown_managed_version_is_not_reported_as_confirmed_risk() {
         let temp = TempDir::new().unwrap();
-        let home = setup_home(&temp, &risky_hooks_json(), "0.1.3");
+        let home = setup_home(&temp, "{}", "0.1.3");
         let plugin_dir = home.join(".gemini/config/plugins/wt-agent-hooks");
         let runner = StaticPluginListRunner::with_stdout(&plugin_list(&plugin_dir, true));
 
@@ -5664,6 +6409,13 @@ mod global_hook_diagnostic_tests {
         );
         assert_eq!(result.plugin_version.as_deref(), Some("0.1.3"));
         assert_eq!(result.event, None);
+        assert_eq!(result.installed, Some(true));
+        assert_eq!(result.enabled, Some(true));
+        assert_eq!(result.has_known_json_defect, Some(false));
+        assert_eq!(
+            result.version_status.as_deref(),
+            Some("known_json_fixed_v0_1_3")
+        );
     }
 
     #[test]
@@ -5798,7 +6550,7 @@ mod global_hook_diagnostic_tests {
         );
         assert_eq!(disabled.disable_calls.load(Ordering::SeqCst), 0);
 
-        let unknown_home = setup_home(&temp, &risky_hooks_json(), "0.1.3");
+        let unknown_home = setup_home(&temp, "{}", "0.1.3");
         let unknown_dir = unknown_home.join(".gemini/config/plugins/wt-agent-hooks");
         let unknown =
             RemediationRunner::new(vec![plugin_list(&unknown_dir, true)], disable_output(0));
@@ -5807,6 +6559,60 @@ mod global_hook_diagnostic_tests {
                 .is_err()
         );
         assert_eq!(unknown.disable_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn global_hook_diagnostic_reports_independent_fields_across_versions_and_enabled_states() {
+        let temp = TempDir::new().unwrap();
+
+        let absent_home = setup_home(&temp, &risky_hooks_json(), "0.1.2");
+        let absent_runner = StaticPluginListRunner::with_stdout("[]");
+        let absent = inspect(&absent_home, &absent_runner);
+        assert_eq!(absent.state, AntigravityGlobalHookDiagnosticState::PluginAbsent);
+        assert_eq!(absent.installed, Some(false));
+        assert_eq!(absent.enabled, Some(false));
+        assert_eq!(absent.has_known_json_defect, Some(false));
+        assert_eq!(absent.version_status, None);
+
+        let disabled_012 = setup_home(&temp, &risky_hooks_json(), "0.1.2");
+        let dir_012 = disabled_012.join(".gemini/config/plugins/wt-agent-hooks");
+        let d012_res = inspect(
+            &disabled_012,
+            &StaticPluginListRunner::with_stdout(&plugin_list(&dir_012, false)),
+        );
+        assert_eq!(d012_res.state, AntigravityGlobalHookDiagnosticState::Disabled);
+        assert_eq!(d012_res.installed, Some(true));
+        assert_eq!(d012_res.enabled, Some(false));
+        assert_eq!(d012_res.has_known_json_defect, Some(true));
+        assert_eq!(d012_res.version_status.as_deref(), Some("defective_v0_1_2"));
+
+        let disabled_013 = setup_home(&temp, "{}", "0.1.3");
+        let dir_013 = disabled_013.join(".gemini/config/plugins/wt-agent-hooks");
+        let d013_res = inspect(
+            &disabled_013,
+            &StaticPluginListRunner::with_stdout(&plugin_list(&dir_013, false)),
+        );
+        assert_eq!(d013_res.state, AntigravityGlobalHookDiagnosticState::Disabled);
+        assert_eq!(d013_res.installed, Some(true));
+        assert_eq!(d013_res.enabled, Some(false));
+        assert_eq!(d013_res.has_known_json_defect, Some(false));
+        assert_eq!(
+            d013_res.version_status.as_deref(),
+            Some("known_json_fixed_v0_1_3")
+        );
+
+        let unknown_defective = setup_home(&temp, &risky_hooks_json(), "0.1.4");
+        let dir_014 = unknown_defective.join(".gemini/config/plugins/wt-agent-hooks");
+        let u014_res = inspect(
+            &unknown_defective,
+            &StaticPluginListRunner::with_stdout(&plugin_list(&dir_014, true)),
+        );
+        assert_eq!(
+            u014_res.state,
+            AntigravityGlobalHookDiagnosticState::RiskPatternDetected
+        );
+        assert_eq!(u014_res.has_known_json_defect, Some(true));
+        assert_eq!(u014_res.version_status.as_deref(), Some("unknown"));
     }
 
     #[test]
@@ -5930,5 +6736,553 @@ mod global_hook_diagnostic_tests {
         assert_eq!(targets.len(), 2);
         assert_eq!(targets[0].0, id_b);
         assert_eq!(targets[1].0, id_a);
+    }
+
+    fn write_sample_agent_opt_hooks_and_mcp(ws: &Path, use_legacy_npx: bool, custom_hook: bool) {
+        let plugin_dir = ws.join(".agents").join("plugins").join("agent-opt");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        let make_cmd = |event: &str| {
+            if use_legacy_npx {
+                format!("npx agent-opt hook --platform google-antigravity --event {event}")
+            } else {
+                format!(
+                    "\"C:/stale/node.exe\" \"C:/stale/agent-opt/dist/cli/index.js\" hook --platform google-antigravity --event {event}"
+                )
+            }
+        };
+        let mut pre_tool_groups = vec![serde_json::json!({
+            "matcher": "*",
+            "hooks": [{ "type": "command", "command": make_cmd("PreToolUse"), "timeout": 15 }]
+        })];
+        if custom_hook {
+            pre_tool_groups.push(serde_json::json!({
+                "matcher": "Bash",
+                "hooks": [{ "type": "command", "command": "echo custom-pretool" }]
+            }));
+        }
+        let hooks = serde_json::json!({
+            "agent-opt": {
+                "PreInvocation": [{ "type": "command", "command": make_cmd("PreInvocation") }],
+                "PreToolUse": pre_tool_groups,
+                "PostToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": make_cmd("PostToolUse") }] }],
+                "Stop": [{ "type": "command", "command": make_cmd("Stop") }]
+            }
+        });
+        std::fs::write(
+            plugin_dir.join("hooks.json"),
+            serde_json::to_string_pretty(&hooks).unwrap(),
+        )
+        .unwrap();
+        let mcp = if use_legacy_npx {
+            serde_json::json!({
+                "mcpServers": {
+                    "agent-opt": {
+                        "command": "npx",
+                        "args": ["agent-opt", "mcp"]
+                    }
+                }
+            })
+        } else {
+            serde_json::json!({
+                "mcpServers": {
+                    "agent-opt": {
+                        "command": "C:/stale/node.exe",
+                        "args": ["C:/stale/cli/index.js", "mcp"]
+                    }
+                }
+            })
+        };
+        std::fs::write(
+            plugin_dir.join("mcp_config.json"),
+            serde_json::to_string_pretty(&mcp).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn test_hook_and_mcp_normalization_on_repair_and_switch_preserves_custom_hooks() {
+        let temp = tempfile::tempdir().unwrap();
+        let settings_file = temp.path().join("nerf_settings.json");
+        let cli_dir = temp.path().join("cli");
+        let runner = tests::MockCliRunner::new();
+        install_agent_opt_cli_at(&cli_dir, &runner).unwrap();
+
+        let ws = temp.path().join("ws-repair");
+        std::fs::create_dir_all(ws.join(".agent-opt")).unwrap();
+        std::fs::write(
+            ws.join(".agent-opt").join("config.json"),
+            r#"{"enabled":true,"mode":"BALANCED"}"#,
+        )
+        .unwrap();
+        write_sample_agent_opt_hooks_and_mcp(&ws, true, true);
+        std::fs::write(
+            ws.join(".agents").join("plugins").join("agent-opt").join("plugin.json"),
+            r#"{"name":"agent-opt"}"#,
+        )
+        .unwrap();
+
+        adopt_agent_opt_workspace_at(&settings_file, &cli_dir, &ws.to_string_lossy(), &runner)
+            .unwrap();
+
+        let hooks_after: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(ws.join(".agents/plugins/agent-opt/hooks.json")).unwrap(),
+        )
+        .unwrap();
+        for event in AGENT_OPT_HOOK_EVENTS {
+            let cmd = if matches!(event, "PreToolUse" | "PostToolUse") {
+                hooks_after["agent-opt"][event][0]["hooks"][0]["command"]
+                    .as_str()
+                    .unwrap()
+            } else {
+                hooks_after["agent-opt"][event][0]["command"]
+                    .as_str()
+                    .unwrap()
+            };
+            assert!(!cmd.contains("npx"), "unexpected npx in {event}: {cmd}");
+            assert!(cmd.contains(&format!(
+                "hook --platform google-antigravity --event {event}"
+            )));
+        }
+        assert_eq!(
+            hooks_after["agent-opt"]["PreToolUse"][0]["hooks"][0]["timeout"],
+            15
+        );
+        assert_eq!(
+            hooks_after["agent-opt"]["PreToolUse"][1]["hooks"][0]["command"],
+            "echo custom-pretool"
+        );
+        let mcp_after: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(ws.join(".agents/plugins/agent-opt/mcp_config.json")).unwrap(),
+        )
+        .unwrap();
+        assert_ne!(mcp_after["mcpServers"]["agent-opt"]["command"], "npx");
+        assert!(mcp_after["mcpServers"]["agent-opt"]["args"][0]
+            .as_str()
+            .unwrap()
+            .ends_with("index.js"));
+        assert_eq!(mcp_after["mcpServers"]["agent-opt"]["args"][1], "mcp");
+
+        // Stale managed paths are also repaired via explicit repair_agent_opt_workspace_at
+        write_sample_agent_opt_hooks_and_mcp(&ws, false, false);
+        repair_agent_opt_workspace_at(&settings_file, &cli_dir, &ws.to_string_lossy(), &runner)
+            .unwrap();
+        let hooks_repaired =
+            std::fs::read_to_string(ws.join(".agents/plugins/agent-opt/hooks.json")).unwrap();
+        assert!(!hooks_repaired.contains("C:/stale/"));
+
+        // Idempotent second repair
+        repair_agent_opt_workspace_at(&settings_file, &cli_dir, &ws.to_string_lossy(), &runner)
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(ws.join(".agents/plugins/agent-opt/hooks.json")).unwrap(),
+            hooks_repaired
+        );
+    }
+
+    #[test]
+    fn test_normalization_rejects_malformed_or_unknown_and_rolls_back_multi_workspace() {
+        let temp = tempfile::tempdir().unwrap();
+        let settings_file = temp.path().join("nerf_settings.json");
+        let cli_dir = temp.path().join("cli");
+        let runner = tests::MockCliRunner::new();
+        install_agent_opt_cli_at(&cli_dir, &runner).unwrap();
+
+        let ws_a = temp.path().join("ws-a");
+        let ws_b = temp.path().join("ws-b");
+        let ws_c = temp.path().join("ws-c");
+        for ws in [&ws_a, &ws_b, &ws_c] {
+            std::fs::create_dir_all(ws.join(".agent-opt")).unwrap();
+            std::fs::write(
+                ws.join(".agent-opt").join("config.json"),
+                r#"{"enabled":false,"mode":"FAST"}"#,
+            )
+            .unwrap();
+            write_sample_agent_opt_hooks_and_mcp(ws, true, false);
+            std::fs::write(
+                ws.join(".agents").join("plugins").join("agent-opt").join("plugin.json"),
+                r#"{"name":"agent-opt"}"#,
+            )
+            .unwrap();
+            adopt_agent_opt_workspace_at(&settings_file, &cli_dir, &ws.to_string_lossy(), &runner)
+                .unwrap();
+        }
+        // Reset A/B/C back to legacy npx and corrupt C's mcp_config.json to simulate mid-bulk failure after A/B normalize
+        write_sample_agent_opt_hooks_and_mcp(&ws_a, true, false);
+        write_sample_agent_opt_hooks_and_mcp(&ws_b, true, false);
+        write_sample_agent_opt_hooks_and_mcp(&ws_c, true, false);
+        std::fs::write(
+            ws_c.join(".agents/plugins/agent-opt/mcp_config.json"),
+            "{ invalid json",
+        )
+        .unwrap();
+
+        let ws_a_hooks_before =
+            std::fs::read(ws_a.join(".agents/plugins/agent-opt/hooks.json")).unwrap();
+        let ws_b_mcp_before =
+            std::fs::read(ws_b.join(".agents/plugins/agent-opt/mcp_config.json")).unwrap();
+        let ws_c_hooks_before =
+            std::fs::read(ws_c.join(".agents/plugins/agent-opt/hooks.json")).unwrap();
+
+        let slots = vec![
+            crate::plan_manager::ProjectPlanSlot {
+                slot_id: "a".to_string(),
+                repo_path: Some(ws_a.to_string_lossy().to_string()),
+                plan_path: None,
+            },
+            crate::plan_manager::ProjectPlanSlot {
+                slot_id: "b".to_string(),
+                repo_path: Some(ws_b.to_string_lossy().to_string()),
+                plan_path: None,
+            },
+            crate::plan_manager::ProjectPlanSlot {
+                slot_id: "c".to_string(),
+                repo_path: Some(ws_c.to_string_lossy().to_string()),
+                plan_path: None,
+            },
+        ];
+
+        let mut settings = load_nerf_engine_settings(&settings_file).unwrap();
+        for (slot_id, ws) in [("a", &ws_a), ("b", &ws_b), ("c", &ws_c)] {
+            settings.project_preferences.insert(
+                slot_id.to_string(),
+                AgentOptProjectPreference {
+                    repository_path: ws.to_string_lossy().to_string(),
+                    use_agent_opt: true,
+                    manual_workspace: None,
+                },
+            );
+        }
+        save_nerf_engine_settings(&settings_file, &settings).unwrap();
+
+        let rules_dir = temp.path().join("rules");
+        let skill_file = temp.path().join("pov-direct.md");
+        let err = switch_nerf_engine_locked_with_project_slots_and_hooks(
+            &settings_file,
+            &cli_dir,
+            &rules_dir,
+            &skill_file,
+            NerfEngine::Agentopt,
+            &slots,
+            &runner,
+            |path, s| save_nerf_engine_settings(path, s),
+            |ws| backup_agent_opt_config(ws),
+        )
+        .unwrap_err();
+        assert!(
+            err.to_lowercase().contains("mcp_config.json")
+                || err.to_lowercase().contains("normalize")
+                || err.to_lowercase().contains("parse"),
+            "unexpected error: {err}"
+        );
+
+        // Verify persisted engine stayed PoverelloRules and A/B/C files were all rolled back
+        let settings = load_nerf_engine_settings(&settings_file).unwrap();
+        assert_eq!(settings.engine, NerfEngine::PoverelloRules);
+        assert_eq!(
+            std::fs::read(ws_a.join(".agents/plugins/agent-opt/hooks.json")).unwrap(),
+            ws_a_hooks_before
+        );
+        assert_eq!(
+            std::fs::read(ws_b.join(".agents/plugins/agent-opt/mcp_config.json")).unwrap(),
+            ws_b_mcp_before
+        );
+        assert_eq!(
+            std::fs::read(ws_c.join(".agents/plugins/agent-opt/hooks.json")).unwrap(),
+            ws_c_hooks_before
+        );
+        assert_eq!(
+            std::fs::read_to_string(ws_c.join(".agents/plugins/agent-opt/mcp_config.json")).unwrap(),
+            "{ invalid json"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_real_installed_agent_opt_v010_hooks_and_mcp_execution_on_windows_paths() {
+        let runner = RealAgentOptCliRunner;
+        let node_exe = runner
+            .node_executable()
+            .expect("Node.js executable must be available to run installed AgentOpt v0.1.0 fixture");
+        let cli_dir = crate::paths::antigravity_agent_opt_cli_dir()
+            .expect("antigravity_agent_opt_cli_dir must resolve");
+        let cli_entry = require_supported_cli_entry(&cli_dir, &runner)
+            .expect("Installed AgentOpt v0.1.0 CLI entrypoint must be available for verification");
+        assert!(
+            node_exe.is_file(),
+            "Resolved Node.js executable does not exist: {}",
+            node_exe.display()
+        );
+        assert!(
+            cli_entry.is_file(),
+            "Installed AgentOpt v0.1.0 CLI entrypoint not found at {}; install AgentOpt CLI before running this verification",
+            cli_entry.display()
+        );
+        let temp = tempfile::tempdir().unwrap();
+        let ws = temp.path().join("Work (AgentOpt テスト)");
+        std::fs::create_dir_all(ws.join(".agent-opt")).unwrap();
+        std::fs::write(
+            ws.join(".agent-opt").join("config.json"),
+            r#"{"enabled":true,"mode":"FAST"}"#,
+        )
+        .unwrap();
+        write_sample_agent_opt_hooks_and_mcp(&ws, true, false);
+        normalize_agent_opt_hooks_file(&ws, &node_exe, &cli_entry).unwrap();
+        normalize_agent_opt_mcp_file(&ws, &node_exe, &cli_entry).unwrap();
+
+        let hooks: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(ws.join(".agents/plugins/agent-opt/hooks.json")).unwrap(),
+        )
+        .unwrap();
+        for mode in ["FAST", "BALANCED", "STRICT"] {
+            std::fs::write(
+                ws.join(".agent-opt").join("config.json"),
+                format!(r#"{{"enabled":true,"mode":"{mode}"}}"#),
+            )
+            .unwrap();
+            for event in AGENT_OPT_HOOK_EVENTS {
+                let cmd = if matches!(event, "PreToolUse" | "PostToolUse") {
+                    hooks["agent-opt"][event][0]["hooks"][0]["command"]
+                        .as_str()
+                        .unwrap()
+                } else {
+                    hooks["agent-opt"][event][0]["command"]
+                        .as_str()
+                        .unwrap()
+                };
+                use std::os::windows::process::CommandExt;
+                let mut child = std::process::Command::new("cmd")
+                    .raw_arg(format!("/s /c \"{cmd}\""))
+                    .current_dir(&ws)
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                {
+                    use std::io::Write;
+                    let stdin = child.stdin.as_mut().unwrap();
+                    stdin
+                        .write_all(br#"{"session_id":"test-1","tool_name":"read_file","tool_input":{"path":"README.md"}}"#)
+                        .unwrap();
+                }
+                let out = child.wait_with_output().unwrap();
+                assert!(
+                    out.status.success(),
+                    "{mode}/{event} failed: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                assert!(!stderr.contains("E404") && !stderr.contains("npm ERR!"));
+                if !stdout.trim().is_empty() {
+                    assert!(
+                        serde_json::from_str::<serde_json::Value>(stdout.trim()).is_ok(),
+                        "{mode}/{event} stdout not JSON: {stdout}"
+                    );
+                }
+            }
+        }
+
+        let mcp: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(ws.join(".agents/plugins/agent-opt/mcp_config.json")).unwrap(),
+        )
+        .unwrap();
+        let mcp_cmd = mcp["mcpServers"]["agent-opt"]["command"].as_str().unwrap();
+        let mcp_args: Vec<&str> = mcp["mcpServers"]["agent-opt"]["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        let mut mcp_child = std::process::Command::new(mcp_cmd)
+            .args(&mcp_args)
+            .current_dir(&ws)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            use std::io::Write;
+            let mut stdin = mcp_child.stdin.take().unwrap();
+            stdin
+                .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"test\",\"version\":\"1.0\"}}}\n")
+                .unwrap();
+            stdin.flush().unwrap();
+            drop(stdin);
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if mcp_child.try_wait().unwrap().is_some() {
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = mcp_child.kill();
+                panic!("AgentOpt MCP stdio process did not exit within 5s after EOF");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        let mcp_out = mcp_child.wait_with_output().unwrap();
+        assert!(
+            mcp_out.status.success(),
+            "AgentOpt MCP exited with {:?}: {}",
+            mcp_out.status.code(),
+            String::from_utf8_lossy(&mcp_out.stderr)
+        );
+        let mcp_stdout = String::from_utf8_lossy(&mcp_out.stdout);
+        assert!(
+            mcp_stdout.contains("\"jsonrpc\":\"2.0\"") && mcp_stdout.contains("\"id\":1"),
+            "unexpected MCP stdout: {mcp_stdout} / stderr: {}",
+            String::from_utf8_lossy(&mcp_out.stderr)
+        );
+    }
+
+    #[test]
+    fn test_validate_safe_command_path_rejects_percent_expansion_and_quotes() {
+        let cli_entry = PathBuf::from(r"C:\safe\agent-opt\dist\cli\index.js");
+        let percent_node = PathBuf::from(r"C:\Users\%USERNAME%\node.exe");
+        assert!(
+            build_managed_agent_opt_hook_command(&percent_node, &cli_entry, "PreToolUse")
+                .unwrap_err()
+                .contains("expansion")
+        );
+        let quote_node = PathBuf::from("C:\\bad\"path\\node.exe");
+        assert!(
+            build_managed_agent_opt_hook_command(&quote_node, &cli_entry, "PreToolUse").is_err()
+        );
+    }
+
+    #[test]
+    fn test_adopt_and_repair_surface_rollback_errors_when_restore_fails() {
+        let temp = tempfile::tempdir().unwrap();
+        let settings_file = temp.path().join("nerf_settings.json");
+        let cli_dir = temp.path().join("cli");
+        let runner = tests::MockCliRunner::new();
+        install_agent_opt_cli_at(&cli_dir, &runner).unwrap();
+
+        let ws = temp.path().join("ws-rb-fail");
+        std::fs::create_dir_all(ws.join(".agent-opt")).unwrap();
+        std::fs::write(
+            ws.join(".agent-opt").join("config.json"),
+            r#"{"enabled":false,"mode":"FAST"}"#,
+        )
+        .unwrap();
+        write_sample_agent_opt_hooks_and_mcp(&ws, true, false);
+        std::fs::write(
+            ws.join(".agents").join("plugins").join("agent-opt").join("plugin.json"),
+            r#"{"name":"agent-opt"}"#,
+        )
+        .unwrap();
+        // Corrupt mcp_config.json so normalization fails after hooks.json succeeds
+        std::fs::write(
+            ws.join(".agents").join("plugins").join("agent-opt").join("mcp_config.json"),
+            "{ invalid json",
+        )
+        .unwrap();
+
+        let adopt_err = adopt_agent_opt_workspace_with_restore(
+            &settings_file,
+            &cli_dir,
+            &ws.to_string_lossy(),
+            &runner,
+            |_, _| Err("injected hooks restore failure".to_string()),
+            |_, _| Err("injected mcp restore failure".to_string()),
+        )
+        .unwrap_err();
+        assert!(adopt_err.contains("rollback incomplete"), "{adopt_err}");
+        assert!(adopt_err.contains("injected hooks restore failure"), "{adopt_err}");
+        assert!(adopt_err.contains("injected mcp restore failure"), "{adopt_err}");
+
+        // Register workspace cleanly first, then test repair_agent_opt_workspace_with_restore
+        write_sample_agent_opt_hooks_and_mcp(&ws, true, false);
+        adopt_agent_opt_workspace_at(&settings_file, &cli_dir, &ws.to_string_lossy(), &runner)
+            .unwrap();
+        std::fs::write(
+            ws.join(".agents").join("plugins").join("agent-opt").join("mcp_config.json"),
+            "{ invalid json",
+        )
+        .unwrap();
+        let repair_err = repair_agent_opt_workspace_with_restore(
+            &settings_file,
+            &cli_dir,
+            &ws.to_string_lossy(),
+            &runner,
+            |_, _| Err("injected repair hooks restore failure".to_string()),
+            restore_agent_opt_mcp,
+        )
+        .unwrap_err();
+        assert!(repair_err.contains("rollback incomplete"), "{repair_err}");
+        assert!(
+            repair_err.contains("injected repair hooks restore failure"),
+            "{repair_err}"
+        );
+    }
+
+    #[test]
+    fn test_switch_disable_branch_surfaces_rollback_errors() {
+        let temp = tempfile::tempdir().unwrap();
+        let settings_file = temp.path().join("nerf_settings.json");
+        let cli_dir = temp.path().join("cli");
+        let rules_dir = temp.path().join("rules");
+        let skill_file = temp.path().join("pov-direct.md");
+        std::fs::write(&skill_file, "---\nname: pov-direct\n---\n# pov-direct\n").unwrap();
+        let runner = tests::MockCliRunner::new();
+        install_agent_opt_cli_at(&cli_dir, &runner).unwrap();
+
+        let ws_on = temp.path().join("ws-enable-rb");
+        let ws_off = temp.path().join("ws-disable-rb");
+        for (ws, enabled) in [(&ws_on, false), (&ws_off, true)] {
+            std::fs::create_dir_all(ws.join(".agent-opt")).unwrap();
+            std::fs::write(
+                ws.join(".agent-opt").join("config.json"),
+                format!(r#"{{"enabled":{enabled},"mode":"FAST"}}"#),
+            )
+            .unwrap();
+            write_sample_agent_opt_hooks_and_mcp(ws, true, false);
+            std::fs::write(
+                ws.join(".agents").join("plugins").join("agent-opt").join("plugin.json"),
+                r#"{"name":"agent-opt"}"#,
+            )
+            .unwrap();
+            adopt_agent_opt_workspace_at(&settings_file, &cli_dir, &ws.to_string_lossy(), &runner)
+                .unwrap();
+        }
+
+        let mut settings = load_nerf_engine_settings(&settings_file).unwrap();
+        settings.engine = NerfEngine::PoverelloRules;
+        settings.project_preferences.insert(
+            "on".to_string(),
+            AgentOptProjectPreference {
+                repository_path: ws_on.to_string_lossy().to_string(),
+                use_agent_opt: true,
+                manual_workspace: None,
+            },
+        );
+        save_nerf_engine_settings(&settings_file, &settings).unwrap();
+
+        let slots = vec![crate::plan_manager::ProjectPlanSlot {
+            slot_id: "on".to_string(),
+            repo_path: Some(ws_on.to_string_lossy().to_string()),
+            plan_path: None,
+        }];
+
+        let err = switch_nerf_engine_locked_with_project_slots_and_rollback(
+            &settings_file,
+            &cli_dir,
+            &rules_dir,
+            &skill_file,
+            NerfEngine::Agentopt,
+            &slots,
+            &runner,
+            |path, s| save_nerf_engine_settings(path, s),
+            |w| backup_agent_opt_config(w),
+            |_, _| Err("injected disable hook failure".to_string()),
+            |_, _, _, _, _, _| vec!["injected bulk rollback failure".to_string()],
+        )
+        .unwrap_err();
+        assert!(err.contains("Failed to disable AgentOpt hooks"), "{err}");
+        assert!(err.contains("injected disable hook failure"), "{err}");
+        assert!(err.contains("rollback incomplete"), "{err}");
+        assert!(err.contains("injected bulk rollback failure"), "{err}");
     }
 }

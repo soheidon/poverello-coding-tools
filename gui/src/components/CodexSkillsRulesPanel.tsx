@@ -5,6 +5,8 @@ import PlanFolderLocationCard from "./PlanFolderLocationCard";
 import type {
   CodexSkillsStatus,
   CodexSkillItemInfo,
+  CodexSkillRepairPlan,
+  CodexSkillRepairResult,
   CodexGlobalRulesStatus,
 } from "../types";
 
@@ -22,6 +24,8 @@ export default function CodexSkillsRulesPanel() {
   const [confirmUpdateSkill, setConfirmUpdateSkill] = useState<CodexSkillItemInfo | null>(null);
   const [confirmRemoveSkill, setConfirmRemoveSkill] = useState<CodexSkillItemInfo | null>(null);
   const [confirmRestoreSkill, setConfirmRestoreSkill] = useState<CodexSkillItemInfo | null>(null);
+  const [repairPlan, setRepairPlan] = useState<CodexSkillRepairPlan | null>(null);
+  const [approvedRepairDeletes, setApprovedRepairDeletes] = useState<string[]>([]);
   const [confirmMigrateQuarantines, setConfirmMigrateQuarantines] = useState(false);
 
   // ── 2. Codex Global Rules State ──
@@ -142,6 +146,45 @@ export default function CodexSkillsRulesPanel() {
       setSkillsError(String(e));
     } finally {
       setSkillsLoading(false);
+    }
+  };
+
+  const handlePreviewSkillRepair = async (name: string) => {
+    try {
+      setSkillsLoading(true);
+      setSkillsError(null);
+      const plan = await invoke<CodexSkillRepairPlan>("preview_codex_skill_repair", { name });
+      setRepairPlan(plan);
+      setApprovedRepairDeletes([]);
+    } catch (e: unknown) {
+      setSkillsError(String(e));
+    } finally {
+      setSkillsLoading(false);
+    }
+  };
+
+  const handleRepairSkill = async () => {
+    if (!repairPlan) return;
+    const plan = repairPlan;
+    setRepairPlan(null);
+    try {
+      setSkillsLoading(true);
+      setSkillsError(null);
+      const result = await invoke<CodexSkillRepairResult>("repair_codex_skill", {
+        name: plan.skill_name,
+        expectedPlanSha256: plan.plan_sha256,
+        expectedBackupPath: plan.backup_path,
+        approvedRemoveEntries: approvedRepairDeletes,
+      });
+      await fetchSkillsStatus();
+      setSkillsSuccessMessage(`${t("codexSkillsRules.repairSuccess") || "Skill management restored"} — ${result.backup_path}`);
+      setTimeout(() => setSkillsSuccessMessage(null), 6000);
+    } catch (e: unknown) {
+      setSkillsError(String(e));
+      await fetchSkillsStatus();
+    } finally {
+      setSkillsLoading(false);
+      setApprovedRepairDeletes([]);
     }
   };
 
@@ -511,6 +554,18 @@ export default function CodexSkillsRulesPanel() {
                       </button>
                     </>
                   )}
+                  {isConflict && !isBlocked && !isRecovery && (
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      style={{ fontSize: 11, padding: "4px 10px" }}
+                      onClick={() => void handlePreviewSkillRepair(skill.name)}
+                      disabled={skillsLoading}
+                      data-testid={`btn-repair-${skill.name}`}
+                    >
+                      {t("codexSkillsRules.btnRepair") || "Repair management"}
+                    </button>
+                  )}
                   {isRecovery && (
                     <button
                       type="button"
@@ -801,6 +856,62 @@ export default function CodexSkillsRulesPanel() {
               </button>
               <button data-testid="modal-proceed-update-skill" className="btn btn-primary" onClick={() => handleUpdateSkill(confirmUpdateSkill.name)}>
                 {t("antigravity.btnConfirm") || "Proceed with Update"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {repairPlan && (
+        <div data-testid="modal-repair-codex-skill" style={modalOverlayStyle}>
+          <div style={{ ...modalContentStyle, maxWidth: 760, maxHeight: "85vh", overflow: "auto" }}>
+            <h4 style={{ margin: "0 0 10px 0" }}>{t("codexSkillsRules.repairTitle") || "Repair managed skill"}: {repairPlan.skill_name}</h4>
+            <p style={{ fontSize: 13, lineHeight: 1.5 }}>
+              {t("codexSkillsRules.repairDescription") || "Changed managed files will be replaced from the embedded Poverello template. A full verified backup is created first. The ordinary update protection remains enabled."}
+            </p>
+            <div style={{ fontSize: 11, marginBottom: 8 }}><b>{t("codexSkillsRules.repairBackup") || "Backup"}:</b> <code>{repairPlan.backup_path}</code></div>
+            <div style={{ maxHeight: 220, overflow: "auto", border: "1px solid #d0d7de", borderRadius: 4, padding: 8 }}>
+              <b>{t("codexSkillsRules.repairFiles") || "Managed file changes"}</b>
+              {repairPlan.files.filter((file) => file.action !== "keep").map((file) => (
+                <div key={file.relative_path} style={{ marginTop: 6, fontSize: 11 }}>
+                  <code>{file.action.toUpperCase()} {file.relative_path}</code><br />
+                  <span>Current: <code>{file.installed_sha256 ?? "missing"}</code></span><br />
+                  <span>Template: <code>{file.template_sha256}</code></span>
+                </div>
+              ))}
+              {repairPlan.files.every((file) => file.action === "keep") && <div>{t("codexSkillsRules.repairNoManagedChanges") || "No managed file changes."}</div>}
+            </div>
+            {repairPlan.unmanaged_entries.length > 0 && (
+              <div style={{ marginTop: 10 }}>
+                <b>{t("codexSkillsRules.repairExtras") || "Unmanaged entries (select each entry to delete)"}</b>
+                {repairPlan.unmanaged_entries.map((entry) => (
+                  <label key={entry.relative_path} style={{ display: "flex", gap: 8, marginTop: 6, fontSize: 11 }}>
+                    <input
+                      type="checkbox"
+                      checked={approvedRepairDeletes.includes(entry.relative_path)}
+                      onChange={(event) => setApprovedRepairDeletes((current) => event.target.checked
+                        ? [...current, entry.relative_path]
+                        : current.filter((path) => path !== entry.relative_path))}
+                    />
+                    <span><code>{entry.is_directory ? "DIRECTORY" : "DELETE"} {entry.relative_path}</code> — SHA-256 <code>{entry.sha256}</code></span>
+                  </label>
+                ))}
+              </div>
+            )}
+            <p style={{ fontSize: 11, color: "#cf222e", marginTop: 10 }}>
+              {t("codexSkillsRules.repairConsent") || "Review the file hashes and backup location. The preview is invalidated if files or templates change. Unmanaged entries are deleted only when individually selected."}
+            </p>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 16 }}>
+              <button className="btn" onClick={() => { setRepairPlan(null); setApprovedRepairDeletes([]); }}>
+                {t("antigravity.btnCancel") || "Cancel"}
+              </button>
+              <button
+                data-testid="modal-proceed-repair-codex-skill"
+                className="btn btn-primary"
+                disabled={repairPlan.unmanaged_entries.length !== approvedRepairDeletes.length}
+                onClick={() => void handleRepairSkill()}
+              >
+                {t("codexSkillsRules.btnRepairConfirm") || "Back up and repair"}
               </button>
             </div>
           </div>

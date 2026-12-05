@@ -400,6 +400,14 @@ pub(crate) fn project_registry_path() -> PathBuf {
     user_data_dir().join("project-registry.json")
 }
 
+pub(crate) fn plan_locks_dir() -> PathBuf {
+    user_data_dir().join("plan-locks")
+}
+
+pub(crate) fn plan_run_journals_dir() -> PathBuf {
+    user_data_dir().join("plan-run-journals")
+}
+
 // ---------------------------------------------------------------------------
 // Pure _for variants — testable with temp paths, no env var access
 // ---------------------------------------------------------------------------
@@ -916,5 +924,103 @@ mod tests {
     #[test]
     fn parse_model_set_number_rejects_negative() {
         assert_eq!(parse_model_set_number("Model -1"), None);
+    }
+
+    #[test]
+    fn migration_marker_rejects_invalid_empty_extra_data_and_reparse_points() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
+        let source = base.join("Anthro Bridge");
+        let dest = base.join("Poverello");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(source.join("legacy.txt"), b"legacy").unwrap();
+        std::fs::write(dest.join("current.txt"), b"current").unwrap();
+
+        // 1. Valid 33-byte LF marker passes without copying or overwriting.
+        std::fs::write(dest.join(MIGRATION_MARKER), b"poverello-user-data-migration-v1\n").unwrap();
+        migrate_user_data_dir(base, AppChannel::Stable).unwrap();
+        assert!(!dest.join("legacy.txt").exists());
+        assert_eq!(std::fs::read(dest.join("current.txt")).unwrap(), b"current");
+        assert_eq!(std::fs::read(source.join("legacy.txt")).unwrap(), b"legacy");
+
+        // 2. LF-less 32-byte marker, extra data, and empty marker all fail closed and preserve data.
+        for bad_marker in [
+            b"poverello-user-data-migration-v1".as_slice(),
+            b"poverello-user-data-migration-v1\nextra".as_slice(),
+            b"".as_slice(),
+        ] {
+            std::fs::write(dest.join(MIGRATION_MARKER), bad_marker).unwrap();
+            let err = migrate_user_data_dir(base, AppChannel::Stable).unwrap_err();
+            assert!(err.contains("marker is invalid"));
+            assert_eq!(std::fs::read(dest.join("current.txt")).unwrap(), b"current");
+            assert_eq!(std::fs::read(source.join("legacy.txt")).unwrap(), b"legacy");
+        }
+
+        // 3. Reparse point (junction on Windows / symlink on Unix) on destination directory fails closed
+        // and preserves both source and target data.
+        let j_base = temp.path().join("reparse_case");
+        let j_source = j_base.join("Anthro Bridge");
+        let j_target = temp.path().join("reparse_target");
+        std::fs::create_dir_all(&j_source).unwrap();
+        std::fs::create_dir_all(&j_target).unwrap();
+        std::fs::write(j_source.join("legacy.txt"), b"legacy").unwrap();
+        std::fs::write(j_target.join("current.txt"), b"current").unwrap();
+        let j_dest = j_base.join("Poverello");
+        #[cfg(windows)]
+        {
+            let status = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&j_dest)
+                .arg(&j_target)
+                .status()
+                .unwrap();
+            assert!(status.success(), "mklink /J failed");
+            let err = migrate_user_data_dir(&j_base, AppChannel::Stable).unwrap_err();
+            assert!(err.contains("reparse") || err.contains("symlink") || err.contains("link"));
+            assert_eq!(std::fs::read(j_source.join("legacy.txt")).unwrap(), b"legacy");
+            assert_eq!(std::fs::read(j_target.join("current.txt")).unwrap(), b"current");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&j_target, &j_dest).unwrap();
+            let err = migrate_user_data_dir(&j_base, AppChannel::Stable).unwrap_err();
+            assert!(err.contains("symlink") || err.contains("link"));
+            assert_eq!(std::fs::read(j_source.join("legacy.txt")).unwrap(), b"legacy");
+            assert_eq!(std::fs::read(j_target.join("current.txt")).unwrap(), b"current");
+        }
+
+        // 4. A reparse point at the marker path itself must also be rejected before reading
+        // through it, and neither the legacy source nor the marker target may be changed.
+        let marker_base = temp.path().join("marker_reparse_case");
+        let marker_source = marker_base.join("Anthro Bridge");
+        let marker_dest = marker_base.join("Poverello");
+        let marker_target = temp.path().join("marker_target");
+        std::fs::create_dir_all(&marker_source).unwrap();
+        std::fs::create_dir_all(&marker_dest).unwrap();
+        std::fs::create_dir_all(&marker_target).unwrap();
+        std::fs::write(marker_source.join("legacy.txt"), b"legacy").unwrap();
+        std::fs::write(marker_dest.join("current.txt"), b"current").unwrap();
+        let target_marker = marker_target.join("target-marker");
+        std::fs::write(&target_marker, MIGRATION_MARKER_CONTENT).unwrap();
+        let marker_link = marker_dest.join(MIGRATION_MARKER);
+        #[cfg(windows)]
+        {
+            let status = std::process::Command::new("cmd")
+                .args(["/C", "mklink"])
+                .arg(&marker_link)
+                .arg(&target_marker)
+                .status()
+                .unwrap();
+            assert!(status.success(), "marker symlink creation failed");
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target_marker, &marker_link).unwrap();
+
+        let err = migrate_user_data_dir(&marker_base, AppChannel::Stable).unwrap_err();
+        assert!(err.contains("symlink") || err.contains("link") || err.contains("reparse"));
+        assert_eq!(std::fs::read(marker_source.join("legacy.txt")).unwrap(), b"legacy");
+        assert_eq!(std::fs::read(marker_dest.join("current.txt")).unwrap(), b"current");
+        assert_eq!(std::fs::read(&target_marker).unwrap(), MIGRATION_MARKER_CONTENT);
     }
 }

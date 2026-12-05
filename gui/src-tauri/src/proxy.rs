@@ -1468,16 +1468,23 @@ fn apply_route_request_transforms(body: &mut serde_json::Value, entry: &ModelRou
             Some(v) if v.get("type").and_then(|t| t.as_str()) == Some("disabled")
         );
         if !is_disabled {
+            let allowed = crate::zai_supported_reasoning_efforts(&entry.upstream_model);
             let client_effort = body
                 .get("output_config")
                 .and_then(|oc| oc.get("effort"))
                 .and_then(Value::as_str)
                 .or_else(|| body.get("reasoning_effort").and_then(Value::as_str));
-            let eff = entry.reasoning_effort.as_deref().or(client_effort);
+            let eff = entry
+                .reasoning_effort
+                .as_deref()
+                .or(client_effort)
+                .filter(|e| allowed.contains(e));
             if let Some(effort) = eff {
                 body["reasoning_effort"] = json!(effort);
-            } else if matches!(entry.upstream_model.as_str(), "glm-5.3" | "glm-5.3-flash" | "glm-5.3-flashx") {
-                body["reasoning_effort"] = json!("max");
+            } else if let Some(default_effort) =
+                crate::zai_default_reasoning_effort(&entry.upstream_model)
+            {
+                body["reasoning_effort"] = json!(default_effort);
             }
         }
     } else if entry.provider_id != "openrouter" {
@@ -2124,9 +2131,11 @@ fn validate_glm_client_reasoning(
         .and_then(|oc| oc.get("effort"))
         .and_then(Value::as_str)
     {
-        if !crate::ZAI_REASONING_EFFORTS.contains(&effort) {
+        let allowed = crate::zai_supported_reasoning_efforts(model);
+        if !allowed.contains(&effort) {
             return Err(format!(
-                "GLM: '{effort}' is not an accepted reasoning effort for model '{model}' (low, high, max)"
+                "GLM: '{effort}' is not an accepted reasoning effort for model '{model}' ({})",
+                allowed.join(", ")
             ));
         }
     }
@@ -6363,6 +6372,123 @@ mod tests {
             drop(recorded);
             assert_eq!(send_count(&sends), 1, "{model}");
         }
+    }
+
+    #[tokio::test]
+    async fn glm_54_thinking_disabled_and_effort_isolation_and_no_fallback() {
+        std::env::set_var(TEST_ZAI_KEY_ENV, "test-key");
+        let (fixture, requests) = serve_zai_fixture(
+            &anthropic_message_fixture("hello from GLM-5.4"),
+            "application/json",
+            200,
+        )
+        .await;
+        let mut cfg = glm_cfg_for("glm-5.4", &fixture);
+        set_route_media(&mut cfg, "claude-opus-5", false);
+        {
+            let entry = cfg
+                .providers
+                .get_mut("zai")
+                .unwrap()
+                .models
+                .as_mut()
+                .unwrap()
+                .get_mut("claude-opus-5")
+                .unwrap();
+            entry.thinking_mode = Some("normal".to_string());
+            entry.reasoning_effort = Some("medium".to_string());
+        }
+        let mut proxy_cfg = resolve_proxy_config(&cfg, &[], Arc::new(AtomicBool::new(true)))
+            .expect("resolve_proxy_config must accept glm-5.4");
+        let sends = install_send_observer(&mut proxy_cfg);
+        let base = serve_gateway(Arc::new(proxy_cfg)).await;
+
+        let resp = post_messages(&base, request_body()).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let recorded = requests.lock().expect("fixture requests");
+        assert_eq!(recorded.len(), 1);
+        let (path, _headers, body) = &recorded[0];
+        assert_eq!(path, "/v1/messages");
+        assert_eq!(body["model"], "glm-5.4");
+        assert_eq!(body["thinking"], json!({ "type": "disabled" }));
+        assert!(body.get("reasoning_effort").is_none());
+        drop(recorded);
+        assert_eq!(send_count(&sends), 1);
+
+        // Upstream 429 error must fail without silent fallback to another model/provider.
+        let (err_fixture, err_requests) = serve_zai_fixture(
+            &json!({"type":"error","error":{"type":"rate_limit_error","message":"limit"}}).to_string(),
+            "application/json",
+            429,
+        )
+        .await;
+        let mut err_cfg = glm_cfg_for("glm-5.4", &err_fixture);
+        set_route_media(&mut err_cfg, "claude-opus-5", false);
+        let mut err_proxy_cfg = resolve_proxy_config(&err_cfg, &[], Arc::new(AtomicBool::new(true)))
+            .expect("resolve_proxy_config must accept glm-5.4");
+        let err_sends = install_send_observer(&mut err_proxy_cfg);
+        let err_base = serve_gateway(Arc::new(err_proxy_cfg)).await;
+        let err_resp = post_messages(&err_base, request_body()).await;
+        assert_eq!(err_resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(err_requests.lock().expect("err requests").len(), 1);
+        assert_eq!(send_count(&err_sends), 1);
+    }
+
+    #[tokio::test]
+    async fn glm_54_streaming_and_enabled_effort_and_usage() {
+        std::env::set_var(TEST_ZAI_KEY_ENV, "test-key");
+        let sse = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"m54\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"glm-5.4\",\"content\":[],\"usage\":{\"input_tokens\":15,\"output_tokens\":0}}}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"glm54-stream\"}}\n\n",
+            "event: content_block_stop\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":7}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        );
+        let (fixture, requests) = serve_zai_fixture(sse, "text/event-stream", 200).await;
+        let mut cfg = glm_cfg_for("glm-5.4", &fixture);
+        set_route_media(&mut cfg, "claude-opus-5", false);
+        {
+            let entry = cfg
+                .providers
+                .get_mut("zai")
+                .unwrap()
+                .models
+                .as_mut()
+                .unwrap()
+                .get_mut("claude-opus-5")
+                .unwrap();
+            entry.thinking_mode = Some("thinking".to_string());
+            entry.reasoning_effort = Some("high".to_string());
+        }
+        let mut proxy_cfg =
+            resolve_proxy_config(&cfg, &[], Arc::new(AtomicBool::new(true))).expect("config");
+        let sends = install_send_observer(&mut proxy_cfg);
+        let base = serve_gateway(Arc::new(proxy_cfg)).await;
+
+        let mut body: Value = serde_json::from_str(&request_body()).expect("body parses");
+        body["stream"] = json!(true);
+        let resp = post_messages(&base, body.to_string()).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let text = resp.text().await.expect("stream body");
+        assert!(text.contains("glm54-stream"), "missing stream text: {text}");
+        assert!(text.contains("\"input_tokens\":15"), "missing input usage: {text}");
+        assert!(text.contains("\"output_tokens\":7"), "missing output usage: {text}");
+
+        let recorded = requests.lock().expect("requests");
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].2["model"], "glm-5.4");
+        assert_eq!(recorded[0].2["stream"], true);
+        assert_eq!(recorded[0].2["thinking"], json!({ "type": "enabled" }));
+        assert_eq!(recorded[0].2["reasoning_effort"], "high");
+        drop(recorded);
+        assert_eq!(send_count(&sends), 1);
     }
 
     /// Gateway forces the fixed anthropic-version "2023-06-01" for GLM (`zai`),

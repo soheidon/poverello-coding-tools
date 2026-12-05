@@ -6,6 +6,7 @@
 //! duplicating code.
 
 pub mod mcp;
+pub mod plan_lifecycle;
 pub mod provider;
 
 use std::error::Error;
@@ -29,7 +30,7 @@ pub async fn run_stdio_mcp_server() -> Result<(), Box<dyn Error + Send + Sync>> 
         .try_init();
 
     let provider = DynamicBridgeProvider::new();
-    let tool = PlannerTool::new(provider);
+    let tool = PlannerTool::legacy_without_plan_lifecycle(provider);
 
     tracing::info!("starting Poverello MCP server over stdio");
 

@@ -2,6 +2,8 @@
 
 This document contains instructions for building, developing, testing, and verifying Poverello.
 
+For Windows-specific findings about MSVC D8050, WebView2 profiles, and ACL diagnostics, see [Windows Development Troubleshooting](development/windows.md). The WebView2 startup issue recorded there remains unresolved.
+
 ---
 
 ## 1. Project Structure
@@ -15,6 +17,8 @@ poverello-coding-tools/
 │   ├── CONFIGURATION.md
 │   ├── OLLAMA_LOCAL.md
 │   ├── DEVELOPMENT.md
+│   ├── development/
+│   │   └── windows.md
 │   ├── PROVIDERS.md
 │   └── THIRD_PARTY_INFERENCE.md
 ├── gui/

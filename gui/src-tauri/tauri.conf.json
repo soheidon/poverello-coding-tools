@@ -1,6 +1,6 @@
 {
   "productName": "Poverello Coding Tools",
-  "version": "0.28.2",
+  "version": "0.28.4",
   "identifier": "com.soheidon.anthro-bridge",
   "build": {
     "frontendDist": "../dist",
@@ -20,9 +20,11 @@
       "icons/icon.ico"
     ],
     "licenseFile": "../../LICENSE",
-    "resources": [
-      "resources/config.json"
-    ],
+    "resources": {
+      "resources/config.json": "resources/config.json",
+      "../node_modules/koffi/": "resources/dsh-monitor/node_modules/koffi/",
+      "../node_modules/@koromix/koffi-win32-x64/": "resources/dsh-monitor/node_modules/@koromix/koffi-win32-x64/"
+    },
     "windows": {
       "nsis": {
         "installerIcon": "icons/icon.ico",

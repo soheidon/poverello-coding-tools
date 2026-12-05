@@ -35,6 +35,7 @@ const ELIGIBLE_MODELS: Record<string, { id: string; label: string }[]> = {
     { id: "claude-haiku-5-5", label: "claude-haiku-5-5" },
   ],
   zai: [
+    { id: "glm-5.4", label: "glm-5.4" },
     { id: "glm-5.2", label: "glm-5.2" },
     { id: "glm-5.3", label: "glm-5.3" },
     { id: "glm-5.3-flash", label: "glm-5.3-flash" },
@@ -88,6 +89,7 @@ export default function GatewayProfileSection({
         if (
           route.provider === "zai" &&
           route.model !== "glm-5.2" &&
+          route.model !== "glm-5.4" &&
           route.thinking_mode === "normal"
         ) {
           route.thinking_mode = "thinking";
@@ -615,7 +617,7 @@ export default function GatewayProfileSection({
                                     const m = e.target.value;
                                     handleDraftRouteChange(key, (prev) => {
                                       let nextThinkingMode = prev.thinking_mode;
-                                      if (prev.provider === "zai" && m !== "glm-5.2" && (prev.thinking_mode === "normal" || !prev.thinking_mode)) {
+                                      if (prev.provider === "zai" && m !== "glm-5.2" && m !== "glm-5.4" && (prev.thinking_mode === "normal" || !prev.thinking_mode)) {
                                         nextThinkingMode = "thinking";
                                       }
                                       return {
@@ -644,7 +646,7 @@ export default function GatewayProfileSection({
                                 <span style={{ fontSize: 11, color: "#6b7280" }}>Mode:</span>
                                 <select
                                   value={
-                                    route.provider === "zai" && route.model !== "glm-5.2"
+                                    route.provider === "zai" && route.model !== "glm-5.2" && route.model !== "glm-5.4"
                                       ? "thinking"
                                       : (route.thinking_mode || "normal")
                                   }
@@ -662,7 +664,7 @@ export default function GatewayProfileSection({
                                     border: "1px solid #d1d5db",
                                   }}
                                 >
-                                  {(route.provider !== "zai" || route.model === "glm-5.2") && (
+                                  {(route.provider !== "zai" || route.model === "glm-5.2" || route.model === "glm-5.4") && (
                                     <option value="normal">{t("apiKeyPanel.normalMode")}</option>
                                   )}
                                   <option value="thinking">{t("apiKeyPanel.thinkingModeOn")}</option>

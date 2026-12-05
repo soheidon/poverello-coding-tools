@@ -22,6 +22,7 @@
       "id": "zai",
       "label": "GLM",
       "modelIds": [
+        "glm-5.4",
         "glm-5.3",
         "glm-5.3-flash",
         "glm-5.3-flashx",
@@ -624,6 +625,36 @@
           "max"
         ],
         "defaultReasoningEffort": "max"
+      }
+    },
+    "glm-5.4": {
+      "providerId": "zai",
+      "displayName": "GLM-5.4",
+      "capabilities": {
+        "supportsVision": false,
+        "supportsVideo": false,
+        "supportsImageUrl": false,
+        "supportsImageBase64": false,
+        "supportsVideoUrl": false,
+        "supportsVideoBase64": false,
+        "forceThinking": false,
+        "thinkingDefault": "default",
+        "thinkingPolicy": "toggleable",
+        "supportsReasoningEffort": true,
+        "reasoningEffortOptions": [
+          "low",
+          "high",
+          "max"
+        ],
+        "defaultReasoningEffort": "max",
+        "reasoning": {
+          "supportedEfforts": [
+            "low",
+            "high",
+            "max"
+          ],
+          "defaultEffort": "max"
+        }
       }
     },
     "anthropic/claude-fable-5.1": {
@@ -2310,6 +2341,11 @@
       "context_length": 1048576,
       "source": "official",
       "verified_at": "2026-10-31"
+    },
+    "zai:glm-5.4": {
+      "context_length": 1000000,
+      "source": "official",
+      "verified_at": "2026-11-25"
     },
     "openrouter:google/gemini-3.1-pro-preview": {
       "context_length": 1000000,

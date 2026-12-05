@@ -153,7 +153,7 @@ export function isKnownModel(upstreamModel: string): boolean {
 // the shared catalog's `providers` array (which includes `zai`).
 // `DIRECT_PROVIDER_MODELS` is retained for fallback compatibility.
 const DIRECT_PROVIDER_MODELS: Record<string, string[]> = {
-  zai: ["glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.2"],
+  zai: ["glm-5.4", "glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.2"],
 };
 
 // For the ApiKeyPanel and other panels: get the selectable models for a provider

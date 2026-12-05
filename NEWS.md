@@ -1,3 +1,21 @@
+## v0.28.4 — 2026-12-05
+
+### CLI Tools & Node.js / npm Management
+- Replaces the legacy Gemini CLI card with **Antigravity CLI** (`agy`) support on the development channel, including version/latest-version checks, Windows Credential Manager (`gemini:antigravity`) presence-based auth status alignment with Codex CLI, and interactive CLI launch confirmation.
+- Upgrades **Node.js & npm Environment** with a unified header workflow: checks both Node.js (`OpenJS.NodeJS.LTS` via WinGet) and `npm@latest` (with `semver` `engines.node` compatibility gating), supports confirmed install/upgrade execution with UAC/PATH restart notices, and falls back to the official download page when WinGet is unavailable or the existing install is unmanaged.
+- Streamlines CLI tool cards by removing redundant timestamp and `npm:` footer lines and updating the Node.js prerequisites description to reference Antigravity.
+
+### Autocode, Plan Lifecycle & Diagnostics
+- Expands file-based plan lifecycle, CAS transaction, checkpoint resumption, and reviewer policy handling across Codex and Antigravity surfaces, including `pov-direct` and `wt-agent-hooks` global hook diagnostics.
+- Adds WebView2 startup diagnostics and updates the model catalog, pricing, and 8-language localization bundles.
+
+## v0.28.3 — 2026-11-24
+
+### Codex Plan Workflow Reliability
+- Adds file-based plan transaction support to the `pov-plan-only` workflow, including compare-and-swap updates, checkpoints, audit records, and recovery handling.
+- Improves synchronization of registered plan files and their repository associations in Poverello.
+- Keeps the Codex plan-lifecycle MCP integration pending; this release does not expose the pending MCP launch controls in the Autocode UI.
+
 ## v0.28.2 — 2026-11-23
 
 ### Independent Autocode Plan Paths

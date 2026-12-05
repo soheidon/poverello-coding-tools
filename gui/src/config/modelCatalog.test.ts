@@ -49,12 +49,23 @@ describe("shared model catalog", () => {
 
   it("exposes the direct GLM models in the catalog providers list", () => {
     expect(getProviderModels("zai")).toEqual([
+      "glm-5.4",
       "glm-5.3",
       "glm-5.3-flash",
       "glm-5.3-flashx",
       "glm-5.2",
     ]);
     expect(MODEL_CATALOG.providers.some(({ id }) => id === "zai")).toBe(true);
+
+    expect(MODEL_CATALOG.models["glm-5.4"].providerId).toBe("zai");
+    expect(MODEL_CATALOG.contextWindows["zai:glm-5.4"].context_length).toBe(1_000_000);
+    expect(MODEL_CAPABILITIES["glm-5.4"].supports_vision).toBe(false);
+    expect(MODEL_CAPABILITIES["glm-5.4"].supports_video).toBe(false);
+    expect(MODEL_CAPABILITIES["glm-5.4"].force_thinking).toBe(false);
+    expect(MODEL_CAPABILITIES["glm-5.4"].thinkingModePolicy).toBe("toggleable");
+    expect(MODEL_CAPABILITIES["glm-5.4"].supportsReasoningEffort).toBe(true);
+    expect(MODEL_CAPABILITIES["glm-5.4"].reasoningEffortOptions).toEqual(["low", "high", "max"]);
+    expect(getModelDisplayName("glm-5.4", "zai")).toBe("GLM-5.4");
 
     expect(MODEL_CATALOG.models["glm-5.3"].providerId).toBe("zai");
     expect(MODEL_CATALOG.models["glm-5.3-flash"].providerId).toBe("zai");

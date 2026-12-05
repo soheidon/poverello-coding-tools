@@ -49,7 +49,7 @@ dependencies = [
 
 [[package]]
 name = "anthro-bridge"
-version = "0.28.2"
+version = "0.28.4"
 dependencies = [
  "anthro-bridge-mcp-server",
  "axum",
@@ -76,6 +76,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+ "toml_edit 0.20.2",
  "tower-http",
  "tracing",
  "tracing-appender",
@@ -2838,6 +2839,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "process-wrap"
+version = "9.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f95f6259ebd0640685b7cd26d635861f39208df0f89b2b61ff5cf76310fa54f6"
+dependencies = [
+ "futures",
+ "indexmap 2.14.0",
+ "nix",
+ "tokio",
+ "tracing",
+ "windows",
+]
+
+[[package]]
 name = "quick-xml"
 version = "0.39.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3102,6 +3117,7 @@ dependencies = [
  "indexmap 2.14.0",
  "pastey",
  "pin-project-lite",
+ "process-wrap",
  "rmcp-macros",
  "schemars 1.2.1",
  "serde",

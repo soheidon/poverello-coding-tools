@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use rmcp::{
+    handler::server::router::tool::ToolRouter,
     handler::server::wrapper::Parameters,
     model::{CallToolResult, ContentBlock},
     schemars, tool, tool_handler, tool_router, ErrorData, ServerHandler,
@@ -14,6 +15,10 @@ use rmcp::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::plan_lifecycle::{
+    AuditTrailEventDto, CommitPlanPhaseInput, ExecutionCheckpointDto, PinnedWorkflowTargetDto,
+    PlanLifecycleBackend, SessionCapabilityStore,
+};
 use crate::provider::{PlannerProvider, ProviderError};
 
 /// Arguments accepted by the `plan` tool.
@@ -238,17 +243,147 @@ pub fn read_session_descriptor() -> Result<EphemeralSession, ErrorData> {
     Ok(session)
 }
 
+/// Arguments accepted by `resolve_selected_plan_context`.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ResolveSelectedPlanContextParams {
+    #[schemars(description = "Workflow surface: 'codex' or 'antigravity'")]
+    pub surface: String,
+    #[schemars(description = "Absolute path to the selected Markdown plan file")]
+    pub selected_plan_path: String,
+}
+
+/// Arguments accepted by `launch_pinned_plan_workflow`.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct LaunchPinnedPlanWorkflowParams {
+    #[schemars(description = "Workflow surface: 'codex' or 'antigravity'")]
+    pub surface: String,
+    #[schemars(description = "Absolute path to the selected Markdown plan file")]
+    pub selected_plan_path: String,
+    #[schemars(description = "workflow_run_id issued by Poverello host launch")]
+    pub workflow_run_id: String,
+    #[schemars(description = "One-time launch_token issued by Poverello host launch")]
+    pub launch_token: String,
+}
+
+/// Arguments accepted by `resume_pinned_plan_workflow`.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ResumePinnedPlanWorkflowParams {
+    #[schemars(description = "Workflow surface: 'codex' or 'antigravity'")]
+    pub surface: String,
+    #[schemars(description = "Absolute path to the selected Markdown plan file")]
+    pub selected_plan_path: String,
+    #[schemars(description = "workflow_run_id to resume")]
+    pub expected_run_id: String,
+    #[schemars(description = "One-time launch_token issued by Poverello host for resumption")]
+    pub launch_token: String,
+}
+
+/// Arguments accepted by `get_plan_checkpoint`.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct GetPlanCheckpointParams {
+    #[schemars(description = "Workflow surface: 'codex' or 'antigravity'")]
+    pub surface: String,
+    #[schemars(description = "Absolute path to the selected Markdown plan file")]
+    pub selected_plan_path: String,
+}
+
+/// Arguments accepted by `verify_plan_resumption`.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct VerifyPlanResumptionParams {
+    #[schemars(description = "Workflow surface: 'codex' or 'antigravity'")]
+    pub surface: String,
+    #[schemars(description = "Absolute path to the selected Markdown plan file")]
+    pub selected_plan_path: String,
+    #[schemars(description = "Optional pinned workflow target to verify against")]
+    pub pinned_target: Option<PinnedWorkflowTargetDto>,
+    #[schemars(description = "Optional checkpoint snapshot to verify against")]
+    pub checkpoint: Option<ExecutionCheckpointDto>,
+}
+
+/// Arguments accepted by `commit_plan_phase` (One-Shot CAS commit).
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct CommitPlanPhaseParams {
+    #[schemars(description = "Session-scoped capability_token returned by launch_pinned_plan_workflow or resume_pinned_plan_workflow")]
+    pub capability_token: String,
+    #[schemars(description = "Pinned workflow target for the active run")]
+    pub pinned_target: PinnedWorkflowTargetDto,
+    #[schemars(description = "Workflow run identifier")]
+    pub workflow_run_id: String,
+    #[schemars(description = "Logical operation identifier for idempotent phase commit")]
+    pub operation_id: String,
+    #[schemars(description = "Expected pre-commit OS file identity for CAS verification")]
+    pub expected_file_identity: String,
+    #[schemars(description = "Expected pre-commit full file SHA-256 for CAS verification")]
+    pub expected_sha256: String,
+    #[schemars(description = "Optional full candidate plan Markdown content (without checkpoint; checkpoint will be attached atomically)")]
+    pub candidate: Option<String>,
+    #[schemars(description = "Optional audit trail event to append atomically in the same commit")]
+    pub audit_event: Option<AuditTrailEventDto>,
+    #[schemars(description = "Execution checkpoint to persist atomically in the same commit")]
+    pub checkpoint: ExecutionCheckpointDto,
+}
+
 /// The MCP planner and reviewer tool handler. Generic over the planner provider so tests can
 /// inject a fake provider.
 pub struct PlannerTool<P: PlannerProvider> {
     provider: Arc<P>,
+    plan_backend: Option<Arc<dyn PlanLifecycleBackend>>,
+    session_caps: Arc<SessionCapabilityStore>,
+    expose_plan_lifecycle_tools: bool,
 }
 
 impl<P: PlannerProvider> PlannerTool<P> {
     pub fn new(provider: P) -> Self {
         Self {
             provider: Arc::new(provider),
+            plan_backend: None,
+            session_caps: Arc::new(SessionCapabilityStore::new()),
+            expose_plan_lifecycle_tools: true,
         }
+    }
+
+    /// Construct the legacy planner/reviewer tool set without exposing the pending
+    /// plan-lifecycle MCP routes.
+    pub fn legacy_without_plan_lifecycle(provider: P) -> Self {
+        Self {
+            provider: Arc::new(provider),
+            plan_backend: None,
+            session_caps: Arc::new(SessionCapabilityStore::new()),
+            expose_plan_lifecycle_tools: false,
+        }
+    }
+
+    pub fn with_plan_backend(provider: P, backend: Arc<dyn PlanLifecycleBackend>) -> Self {
+        Self {
+            provider: Arc::new(provider),
+            plan_backend: Some(backend),
+            session_caps: Arc::new(SessionCapabilityStore::new()),
+            expose_plan_lifecycle_tools: true,
+        }
+    }
+
+    fn active_tool_router(&self) -> ToolRouter<Self> {
+        let router = Self::tool_router();
+        if self.expose_plan_lifecycle_tools {
+            router
+        } else {
+            router
+                .with_disabled("resolve_selected_plan_context")
+                .with_disabled("launch_pinned_plan_workflow")
+                .with_disabled("resume_pinned_plan_workflow")
+                .with_disabled("get_plan_checkpoint")
+                .with_disabled("verify_plan_resumption")
+                .with_disabled("commit_plan_phase")
+        }
+    }
+
+    fn require_plan_backend(&self) -> Result<&Arc<dyn PlanLifecycleBackend>, ErrorData> {
+        self.plan_backend.as_ref().ok_or_else(|| {
+            ErrorData::internal_error(
+                "Plan lifecycle backend is unavailable. Run Poverello host with `--mcp-server`.",
+                None,
+            )
+        })
     }
 }
 
@@ -451,9 +586,168 @@ impl<P: PlannerProvider> PlannerTool<P> {
             }
         }
     }
+
+    #[tool(
+        description = "Read-only: Resolve and verify an explicitly selected Markdown plan file path against its enclosing Git repository, project registry association, and shared workflow role assignments."
+    )]
+    async fn resolve_selected_plan_context(
+        &self,
+        Parameters(params): Parameters<ResolveSelectedPlanContextParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let backend = self.require_plan_backend()?;
+        let output = backend
+            .resolve_selected_plan_context(&params.surface, &params.selected_plan_path)
+            .map_err(|e| ErrorData::invalid_params(e, None))?;
+        let json = serde_json::to_string_pretty(&output)
+            .map_err(|e| ErrorData::internal_error(format!("Serialization error: {e}"), None))?;
+        Ok(CallToolResult::success(vec![ContentBlock::text(json)]))
+    }
+
+    #[tool(
+        description = "Launch and pin a plan workflow for an explicitly selected Markdown plan file, returning a pinned_target, workflow_run_id, and session-bound capability_token for commit_plan_phase."
+    )]
+    async fn launch_pinned_plan_workflow(
+        &self,
+        Parameters(params): Parameters<LaunchPinnedPlanWorkflowParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let backend = self.require_plan_backend()?;
+        let out = backend
+            .launch_pinned_plan_workflow(
+                &params.surface,
+                &params.selected_plan_path,
+                &params.workflow_run_id,
+                &params.launch_token,
+            )
+            .map_err(|e| ErrorData::invalid_params(e, None))?;
+        let capability_token = self
+            .session_caps
+            .mint_binding(&out.workflow_run_id, &out.pinned_target)
+            .map_err(|e| ErrorData::internal_error(e, None))?;
+        let response = crate::plan_lifecycle::LaunchPlanWorkflowOutput {
+            context: out.context,
+            role_assignment: out.role_assignment,
+            pinned_target: out.pinned_target,
+            details: out.details,
+            workflow_run_id: out.workflow_run_id,
+            canonical_plan_revision: out.canonical_plan_revision,
+            capability_token,
+            mcp_session_id: self.session_caps.session_id().to_string(),
+        };
+        let json = serde_json::to_string_pretty(&response)
+            .map_err(|e| ErrorData::internal_error(format!("Serialization error: {e}"), None))?;
+        Ok(CallToolResult::success(vec![ContentBlock::text(json)]))
+    }
+
+    #[tool(
+        description = "Verify and re-bind an existing pinned plan workflow on resumption in this MCP session, returning a fresh session-bound capability_token."
+    )]
+    async fn resume_pinned_plan_workflow(
+        &self,
+        Parameters(params): Parameters<ResumePinnedPlanWorkflowParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let backend = self.require_plan_backend()?;
+        let out = backend
+            .resume_pinned_plan_workflow(
+                &params.surface,
+                &params.selected_plan_path,
+                &params.expected_run_id,
+                &params.launch_token,
+            )
+            .map_err(|e| ErrorData::invalid_params(e, None))?;
+        let capability_token = self
+            .session_caps
+            .mint_binding(&out.workflow_run_id, &out.pinned_target)
+            .map_err(|e| ErrorData::internal_error(e, None))?;
+        let response = crate::plan_lifecycle::ResumePlanWorkflowOutput {
+            context: out.context,
+            role_assignment: out.role_assignment,
+            pinned_target: out.pinned_target,
+            details: out.details,
+            checkpoint: out.checkpoint,
+            resumption: out.resumption,
+            workflow_run_id: out.workflow_run_id,
+            canonical_plan_revision: out.canonical_plan_revision,
+            capability_token,
+            mcp_session_id: self.session_caps.session_id().to_string(),
+        };
+        let json = serde_json::to_string_pretty(&response)
+            .map_err(|e| ErrorData::internal_error(format!("Serialization error: {e}"), None))?;
+        Ok(CallToolResult::success(vec![ContentBlock::text(json)]))
+    }
+
+    #[tool(
+        description = "Read-only: Retrieve the current execution checkpoint, plan file details, and canonical plan revision for an explicitly selected Markdown plan file."
+    )]
+    async fn get_plan_checkpoint(
+        &self,
+        Parameters(params): Parameters<GetPlanCheckpointParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let backend = self.require_plan_backend()?;
+        let output = backend
+            .get_plan_checkpoint(&params.surface, &params.selected_plan_path)
+            .map_err(|e| ErrorData::invalid_params(e, None))?;
+        let json = serde_json::to_string_pretty(&output)
+            .map_err(|e| ErrorData::internal_error(format!("Serialization error: {e}"), None))?;
+        Ok(CallToolResult::success(vec![ContentBlock::text(json)]))
+    }
+
+    #[tool(
+        description = "Read-only: Verify whether an explicitly selected Markdown plan file and its checkpoint/run journal are consistent and safe to resume."
+    )]
+    async fn verify_plan_resumption(
+        &self,
+        Parameters(params): Parameters<VerifyPlanResumptionParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let backend = self.require_plan_backend()?;
+        let output = backend
+            .verify_plan_resumption(
+                &params.surface,
+                &params.selected_plan_path,
+                params.pinned_target.as_ref(),
+                params.checkpoint.as_ref(),
+            )
+            .map_err(|e| ErrorData::invalid_params(e, None))?;
+        let json = serde_json::to_string_pretty(&output)
+            .map_err(|e| ErrorData::internal_error(format!("Serialization error: {e}"), None))?;
+        Ok(CallToolResult::success(vec![ContentBlock::text(json)]))
+    }
+
+    #[tool(
+        description = "Write (session-capability-gated): Atomically commit a single logical workflow phase (optional candidate, optional audit_event, and checkpoint) using One-Shot CAS under cross-process locking, updating the durable run journal and advancing pinned_target."
+    )]
+    async fn commit_plan_phase(
+        &self,
+        Parameters(params): Parameters<CommitPlanPhaseParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.session_caps
+            .verify_binding(
+                &params.capability_token,
+                &params.workflow_run_id,
+                &params.pinned_target,
+            )
+            .map_err(|e| ErrorData::invalid_params(e, None))?;
+
+        let backend = self.require_plan_backend()?;
+        let output = backend
+            .commit_plan_phase(CommitPlanPhaseInput {
+                pinned_target: params.pinned_target,
+                workflow_run_id: params.workflow_run_id,
+                operation_id: params.operation_id,
+                expected_file_identity: params.expected_file_identity,
+                expected_sha256: params.expected_sha256,
+                candidate: params.candidate,
+                audit_event: params.audit_event,
+                checkpoint: params.checkpoint,
+            })
+            .map_err(|e| ErrorData::invalid_params(e, None))?;
+        let json = serde_json::to_string_pretty(&output)
+            .map_err(|e| ErrorData::internal_error(format!("Serialization error: {e}"), None))?;
+        Ok(CallToolResult::success(vec![ContentBlock::text(json)]))
+    }
 }
 
 #[tool_handler(
+    router = self.active_tool_router(),
     instructions = "Generate implementation plans and evaluate code implementations using a configured external model."
 )]
 impl<P: PlannerProvider> ServerHandler for PlannerTool<P> {}

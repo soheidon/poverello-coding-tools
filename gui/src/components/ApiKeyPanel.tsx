@@ -88,12 +88,12 @@ export function ModelSelector({
 }: ModelSelectorProps) {
   const { t } = useTranslation();
   const providerModels = getProviderModels(providerId);
-  // GLM offers verified models (glm-5.3, glm-5.3-flash, glm-5.3-flashx, glm-5.2) and no free-text entry: a saved value
+  // GLM offers verified models (glm-5.4, glm-5.3, glm-5.3-flash, glm-5.3-flashx, glm-5.2) and no free-text entry: a saved value
   // the list does not contain is still shown — and stays selectable — as a
   // "(Legacy / saved)" option instead of the custom entry.
   const isZai = providerId === "zai";
   const isAnthropic = providerId === "anthropic";
-  const glmModels = ["glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.2"];
+  const glmModels = ["glm-5.4", "glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.2"];
   const modelOptions: string[] = isZai ? glmModels : providerModels;
   const savedIsUnavailableOnContract = false;
   const isLegacySaved = !!currentUpstream && currentUpstream !== "—" &&

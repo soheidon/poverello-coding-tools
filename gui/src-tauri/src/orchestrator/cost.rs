@@ -342,6 +342,8 @@ mod tests {
         assert!(lookup_rate_schedule("deepseek", "deepseek-v4-pro").is_none());
         // OpenRouter is unsupported
         assert!(lookup_rate_schedule("openrouter", "anthropic/claude-opus-5.5").is_none());
+        // Z.ai GLM-5.4 has unknown/unlisted PAYG pricing -> must return None (never 0 or fallback)
+        assert!(lookup_rate_schedule("zai", "glm-5.4").is_none());
         // Unknown provider/model
         assert!(lookup_rate_schedule("unknown", "custom-model").is_none());
         assert!(lookup_rate_schedule("anthropic", "claude-3-7-sonnet").is_none());

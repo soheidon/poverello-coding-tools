@@ -237,6 +237,9 @@ describe("GLM (Z.ai Direct API) pricing data", () => {
     expect(MODEL_PRICING["zai:glm-5.3"]).toBeDefined();
     // Non-prefixed raw ID is not directly in MODEL_PRICING
     expect(MODEL_PRICING["glm-5.3"]).toBeUndefined();
+    // GLM-5.4 pricing is not yet published/confirmed -> must remain undefined (Unknown), never 0
+    expect(MODEL_PRICING["zai:glm-5.4"]).toBeUndefined();
+    expect(MODEL_PRICING["glm-5.4"]).toBeUndefined();
   });
 });
 

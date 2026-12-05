@@ -4853,4 +4853,69 @@ mod tests {
             Some(crate::orchestrator::cost::BUNDLED_EXACT_RATE_METHOD.to_string())
         );
     }
+
+    #[test]
+    fn test_glm54_mixed_cost_aggregation_and_persistence() {
+        use crate::orchestrator::cost::{EstimatedCost, RunCostStatus};
+
+        let temp = tempfile::tempdir().unwrap();
+        let manager = JournalManager::new(temp.path().join("runs"));
+        let mut journal = sample_journal("run-glm54-mixed", 1, RunRecoveryStatus::Active);
+        let glm54_usage = crate::orchestrator::adapters::NormalizedUsage {
+            input_tokens: Some(250),
+            output_tokens: Some(120),
+            cache_read_tokens: Some(0),
+            cache_write_tokens: Some(0),
+            raw_total_tokens: Some(370),
+        };
+        assert!(crate::orchestrator::cost::estimate_dispatch_cost(
+            Some("zai"),
+            Some("glm-5.4"),
+            Some(&glm54_usage),
+        )
+        .is_none());
+
+        journal.adapter_dispatches.push(AdapterDispatchRecord {
+            dispatch_id: "run-glm54-mixed:1".to_string(),
+            ordinal: 1,
+            role: "planner".to_string(),
+            profile_id: "prof-anthro".to_string(),
+            model: Some("claude-opus-5-5".to_string()),
+            payload_digest: None,
+            usage: None,
+            provider_id: Some("anthropic".to_string()),
+            schedule_id: Some("anthropic:claude-opus-5-5:2026-10:uncached".to_string()),
+            cost_estimate: Some(EstimatedCost::new_usd(50_000_000)),
+            status: Some("completed".to_string()),
+            created_at_unix: 1,
+            completed_at_unix: Some(2),
+        });
+        journal.adapter_dispatches.push(AdapterDispatchRecord {
+            dispatch_id: "run-glm54-mixed:2".to_string(),
+            ordinal: 2,
+            role: "reviewer".to_string(),
+            profile_id: "prof-zai".to_string(),
+            model: Some("glm-5.4".to_string()),
+            payload_digest: None,
+            usage: Some(glm54_usage.clone()),
+            provider_id: Some("zai".to_string()),
+            schedule_id: None,
+            cost_estimate: None,
+            status: Some("completed".to_string()),
+            created_at_unix: 3,
+            completed_at_unix: Some(4),
+        });
+        journal.next_dispatch_ordinal = 3;
+        journal.cost_summary = journal.aggregate_dispatches_cost();
+        manager.write_journal(&journal).unwrap();
+
+        let loaded = manager.read_journal("run-glm54-mixed").unwrap();
+        let loaded_cost = loaded.cost_summary.expect("cost_summary must be present");
+        assert_eq!(loaded_cost.status, RunCostStatus::Partial);
+        assert_eq!(loaded_cost.priced_dispatches, 1);
+        assert_eq!(loaded_cost.unpriced_dispatches, 1);
+        assert_eq!(loaded_cost.total_cost.unwrap().amount_nanos, 50_000_000);
+        assert_eq!(loaded.adapter_dispatches[1].usage, Some(glm54_usage));
+        assert!(loaded.adapter_dispatches[1].cost_estimate.is_none());
+    }
 }

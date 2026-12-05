@@ -324,7 +324,165 @@ export interface NodePrerequisiteStatus {
   npm_global_prefix?: string | null;
 }
 
+export type NodeWingetCheckStatus =
+  | "not_installed"
+  | "up_to_date"
+  | "update_available"
+  | "winget_unavailable"
+  | "unmanaged_install"
+  | "check_failed";
+
+export interface NodeWingetUpdateInfo {
+  status: NodeWingetCheckStatus;
+  winget_available: boolean;
+  package_id: string;
+  installed_version: string | null;
+  available_version: string | null;
+  checked_at: string | null;
+  can_install: boolean;
+  can_upgrade: boolean;
+  fallback_download_recommended: boolean;
+  error_detail: string | null;
+}
+
+export type NodeWingetAction = "install" | "upgrade";
+
+export type NodeWingetActionOutcome =
+  | "installed"
+  | "upgraded"
+  | "already_up_to_date"
+  | "cancelled"
+  | "elevation_required"
+  | "unmanaged_install"
+  | "busy"
+  | "failed"
+  | "outcome_unknown";
+
+export interface NodeWingetActionResult {
+  outcome: NodeWingetActionOutcome;
+  exit_code: number | null;
+  before_node_version: string | null;
+  after_node_version: string | null;
+  after_npm_version: string | null;
+  restart_recommended: boolean;
+  prerequisites: NodePrerequisiteStatus;
+  detail: string | null;
+}
+
+export type NpmUpdateCheckStatus =
+  | "up_to_date"
+  | "update_available"
+  | "node_incompatible"
+  | "node_or_npm_missing"
+  | "check_failed";
+
+export interface NpmUpdateInfo {
+  status: NpmUpdateCheckStatus;
+  installed_version: string | null;
+  latest_version: string | null;
+  required_node_engines: string | null;
+  node_version: string | null;
+  checked_at: string | null;
+  can_upgrade: boolean;
+  error_detail: string | null;
+}
+
+export type NpmUpgradeOutcome =
+  | "upgraded"
+  | "already_up_to_date"
+  | "node_incompatible"
+  | "elevation_required"
+  | "busy"
+  | "failed"
+  | "outcome_unknown";
+
+export interface NpmUpgradeResult {
+  outcome: NpmUpgradeOutcome;
+  exit_code: number | null;
+  before_npm_version: string | null;
+  after_npm_version: string | null;
+  prerequisites: NodePrerequisiteStatus;
+  detail: string | null;
+}
+
 export type CliAuthStatusType = "authenticated" | "not_authenticated" | "unknown";
+
+export interface DshLaunchDiagnostic {
+  outcome: "starting" | "running" | "spawn_failed" | "exited_successfully" | "exited_with_error" | "terminated_by_signal" | "exit_unknown";
+  started_at?: string | null;
+  ended_at?: string | null;
+  executable?: string | null;
+  args?: string[];
+  cwd?: string | null;
+  pid?: number | null;
+  exit_code?: number | null;
+  exit_signal?: string | null;
+  error?: string | null;
+  log_path?: string | null;
+  log_write_failed?: boolean;
+}
+
+export interface DshOpenWebPending {
+  request_id: string;
+  monitor_session_id: string;
+  accepted_at: string;
+}
+
+export type DshOpenWebErrorCode =
+  | "ffi_unavailable"
+  | "com_initialization_failed"
+  | "no_url_association"
+  | "access_denied"
+  | "shell_execution_failed"
+  | "unknown";
+
+export interface DshOpenWebResult {
+  request_id: string;
+  monitor_session_id: string;
+  status: "os_accepted" | "failed";
+  observed_at: string;
+  error_code?: DshOpenWebErrorCode | null;
+}
+
+export interface DshOpenWebResponse {
+  request_id?: string | null;
+  monitor_session_id?: string | null;
+  status: "accepted" | "busy";
+}
+
+export interface DshApiConnectionTestResult {
+  status: "available" | "not_configured" | "auth_error" | "permission_or_quota_error" | "connection_error";
+  http_status?: number | null;
+  checked_at: string;
+  message: string;
+}
+
+export interface AntigravityCliPreflightStatus {
+  is_dev_channel: boolean;
+  installed: boolean;
+  path: string | null;
+  sha256: string | null;
+  installed_version?: string | null;
+  readiness: string;
+  auth_status: "authenticated" | "not_authenticated" | "unknown";
+  auth_check_supported?: boolean;
+  auth_checked_at?: string | null;
+  auth_generation?: number;
+  status_generation?: number;
+  latest_check_supported?: boolean;
+  latest_version?: string | null;
+  update_available?: boolean;
+  latest_checked_at?: string | null;
+  latest_check_error?: string | null;
+  outcome_unknown?: string | null;
+  effective_home?: string | null;
+  status_checked_at?: string | null;
+  can_launch_login: boolean;
+  reasons: string[];
+  profile_retention_notice: string;
+}
+
+export type AntigravityStoredCredentialStatus = "present" | "not_found" | "unknown";
 
 export interface CliAuthInfo {
   name: string;
@@ -335,6 +493,14 @@ export interface CliAuthInfo {
   account_identity?: string | null;
   codex_home?: string | null;
   last_checked_at?: string | null;
+  dsh_api_key_status?: "configured" | "not_configured" | "unknown" | null;
+  dsh_account_status?: "credential_stored" | "signed_out" | "unknown" | null;
+  dsh_api_connection_status?: "not_tested" | "unknown" | null;
+  dsh_web_status?: "starting" | "running" | "port_conflict" | "stopped" | "unknown" | null;
+  dsh_diagnostic?: DshLaunchDiagnostic | null;
+  dsh_monitor_session_id?: string | null;
+  dsh_open_web_pending?: DshOpenWebPending | null;
+  dsh_open_web_result?: DshOpenWebResult | null;
 }
 
 export function mapReviewerToCliId(reviewerId: string): string {
@@ -361,6 +527,34 @@ export interface CodexSkillItemInfo {
   discovery_verified: boolean;
   detail_message: string | null;
   has_backup: boolean;
+}
+
+export interface CodexSkillRepairFile {
+  relative_path: string;
+  action: string;
+  installed_sha256: string | null;
+  template_sha256: string;
+}
+
+export interface CodexSkillRepairExtra {
+  relative_path: string;
+  is_directory: boolean;
+  sha256: string;
+}
+
+export interface CodexSkillRepairPlan {
+  skill_name: string;
+  skill_path: string;
+  plan_sha256: string;
+  files: CodexSkillRepairFile[];
+  unmanaged_entries: CodexSkillRepairExtra[];
+  backup_path: string;
+}
+
+export interface CodexSkillRepairResult {
+  skill: CodexSkillItemInfo;
+  backup_path: string;
+  removed_entries: string[];
 }
 
 export interface CodexSkillsStatus {
@@ -496,6 +690,7 @@ export interface ProjectRegistryView {
   projects: ProjectRecord[];
   pending_conflicts: MigrationConflict[];
   migrated_from_legacy: boolean;
+  mirror_sync_error?: string | null;
 }
 
 export interface ResolvedProjectContext {
@@ -523,6 +718,8 @@ export interface PinnedWorkflowLaunch {
     reviser_id?: string | null;
   };
   pinned_target: PinnedWorkflowTarget;
+  workflow_run_id?: string | null;
+  launch_token?: string | null;
 }
 
 export interface WorkflowRoleAssignmentView {
@@ -917,6 +1114,10 @@ export interface AntigravityGlobalHookDiagnostic {
   state: AntigravityGlobalHookDiagnosticState;
   plugin_version: string | null;
   event: string | null;
+  installed?: boolean | null;
+  enabled?: boolean | null;
+  has_known_json_defect?: boolean | null;
+  version_status?: string | null;
 }
 export interface NerfEngineOverview {
   persisted_engine: NerfEngine;

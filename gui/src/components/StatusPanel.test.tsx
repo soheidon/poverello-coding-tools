@@ -85,4 +85,56 @@ describe("StatusPanel Component", () => {
     expect(await screen.findByText(/Anthropic: ✓/)).toBeInTheDocument();
     expect(await screen.findByText(/OpenRouter: ✓/)).toBeInTheDocument();
   });
+
+  it("renders dash (Unknown) instead of $0 for GLM-5.4 unpriced route", async () => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "check_all_api_keys") {
+        return { glm: { set: true } };
+      }
+      if (cmd === "read_config") {
+        return {
+          active_provider: "zai",
+          providers: {
+            zai: {
+              display_name: "GLM",
+              models: {
+                "claude-opus-5": {
+                  upstream_model: "glm-5.4",
+                  thinking_mode: "thinking",
+                  reasoning_effort: "max",
+                  visible: true,
+                },
+              },
+            },
+          },
+        };
+      }
+      return null;
+    });
+
+    render(
+      <LanguageProvider>
+        <StatusPanel
+          health={{
+            reachable: false,
+            port_listening: false,
+            checked_at: new Date().toISOString(),
+            error: null,
+            managed_child_running: false,
+            managed_child_pid: null,
+            diagnostic: "Not listening",
+          }}
+          healthError={null}
+          healthLoading={false}
+        />
+      </LanguageProvider>
+    );
+
+    expect(await screen.findByText("glm-5.4")).toBeInTheDocument();
+    const row = screen.getByText("glm-5.4").closest("tr");
+    expect(row).not.toBeNull();
+    expect(row!.textContent).not.toContain("$0");
+    expect(row!.textContent).toContain("—");
+  });
 });

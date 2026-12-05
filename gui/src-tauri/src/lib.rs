@@ -33,6 +33,8 @@ pub mod project_registry;
 mod proxy;
 pub mod reviewer_diagnostics;
 pub mod reviewer_policy;
+#[cfg(windows)]
+mod webview2_diagnostics;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -2886,9 +2888,11 @@ fn validate_zai_model_selection(
         ));
     }
     let effort = reasoning_effort.map(str::trim).unwrap_or("");
-    if !ZAI_REASONING_EFFORTS.contains(&effort) {
+    let allowed_efforts = zai_supported_reasoning_efforts(model);
+    if !allowed_efforts.contains(&effort) {
         return Err(format!(
-            "GLM: '{effort}' is not a documented reasoning effort (low, high, max)"
+            "GLM: '{effort}' is not a documented reasoning effort for '{model}' ({})",
+            allowed_efforts.join(", ")
         ));
     }
     // `thinking_only` is catalog capability metadata, never a persisted value:
@@ -4768,11 +4772,15 @@ fn validate_gateway_profile(
 
         if spec.provider == ZAI_PROVIDER_ID {
             let model = spec.model.as_deref().expect("GLM model was checked above");
+            let allowed_efforts = zai_supported_reasoning_efforts(model);
             if let Some(effort) = spec.reasoning_effort.as_deref() {
-                if !ZAI_REASONING_EFFORTS.contains(&effort) {
+                if !allowed_efforts.contains(&effort) {
                     return Err(format!(
-                        "GLM route '{}' has unsupported reasoning_effort '{}' (low, high, max)",
-                        route_name, effort
+                        "GLM route '{}' has unsupported reasoning_effort '{}' for '{}' ({})",
+                        route_name,
+                        effort,
+                        model,
+                        allowed_efforts.join(", ")
                     ));
                 }
             }
@@ -8164,6 +8172,16 @@ fn adopt_agent_opt_workspace(
 }
 
 #[tauri::command]
+fn repair_agent_opt_workspace(
+    workspace_path: String,
+) -> Result<agent_opt::AgentOptWorkspaceInspection, String> {
+    let settings_file = paths::antigravity_nerf_engine_settings_path()?;
+    let cli_dir = paths::antigravity_agent_opt_cli_dir()?;
+    let runner = agent_opt::RealAgentOptCliRunner;
+    agent_opt::repair_agent_opt_workspace_at(&settings_file, &cli_dir, &workspace_path, &runner)
+}
+
+#[tauri::command]
 fn enable_agent_opt_workspace(
     workspace_path: String,
 ) -> Result<agent_opt::AgentOptWorkspaceInspection, String> {
@@ -8369,6 +8387,23 @@ fn install_codex_skill(name: String) -> Result<codex_skills::CodexSkillItemInfo,
 fn update_codex_skill(name: String) -> Result<codex_skills::CodexSkillItemInfo, String> {
     let dir = codex_skills::resolve_codex_user_skills_dir()?;
     codex_skills::update_codex_skill_at(&dir, &name)
+}
+
+#[tauri::command]
+fn preview_codex_skill_repair(name: String) -> Result<codex_skills::CodexSkillRepairPlan, String> {
+    let dir = codex_skills::resolve_codex_user_skills_dir()?;
+    codex_skills::preview_codex_skill_repair_at(&dir, &name)
+}
+
+#[tauri::command]
+fn repair_codex_skill(
+    name: String,
+    expected_plan_sha256: String,
+    expected_backup_path: String,
+    approved_remove_entries: Vec<String>,
+) -> Result<codex_skills::CodexSkillRepairResult, String> {
+    let dir = codex_skills::resolve_codex_user_skills_dir()?;
+    codex_skills::repair_codex_skill_at(&dir, &name, &expected_plan_sha256, &expected_backup_path, &approved_remove_entries)
 }
 
 #[tauri::command]
@@ -9467,6 +9502,64 @@ fn sync_surface_compatibility_mirrors(state: &project_registry::ProjectRegistryS
     }
 }
 
+fn sync_affected_repo_mirrors(
+    state: &project_registry::ProjectRegistryState,
+    affected_project_ids: &[&str],
+    removed_repos: &[(&str, &str)],
+    surface_filter: Option<&str>,
+) -> Option<String> {
+    let locks_dir = paths::plan_locks_dir();
+    let surfaces: &[&str] = match surface_filter {
+        Some(s) if matches!(s, "codex" | "antigravity") => {
+            if s == "codex" {
+                &["codex"]
+            } else {
+                &["antigravity"]
+            }
+        }
+        _ => &["codex", "antigravity"],
+    };
+    let mut errors = Vec::new();
+    for pid in affected_project_ids {
+        if let Some(proj) = state.projects.iter().find(|p| p.project_id == *pid) {
+            let repo_root = PathBuf::from(&proj.repo_root);
+            for surf in surfaces {
+                let plan_path = proj.plan_path_for_surface(surf);
+                if let Err(e) = plan_manager::sync_repo_active_plan_mirror_at(
+                    &locks_dir,
+                    &repo_root,
+                    surf,
+                    plan_path,
+                    &proj.project_id,
+                    None,
+                ) {
+                    errors.push(format!("{pid} ({surf}): {e}"));
+                }
+            }
+        }
+    }
+    for (pid, repo) in removed_repos {
+        let repo_root = PathBuf::from(repo);
+        for surf in surfaces {
+            if let Err(e) = plan_manager::sync_repo_active_plan_mirror_at(
+                &locks_dir,
+                &repo_root,
+                surf,
+                None,
+                pid,
+                None,
+            ) {
+                errors.push(format!("{pid} ({surf}): {e}"));
+            }
+        }
+    }
+    if errors.is_empty() {
+        None
+    } else {
+        Some(errors.join("; "))
+    }
+}
+
 #[tauri::command]
 fn get_project_registry() -> Result<project_registry::ProjectRegistryView, String> {
     Ok(ensure_project_registry_loaded()?.into())
@@ -9498,7 +9591,22 @@ fn register_project_in_registry(
         )?
     };
     sync_surface_compatibility_mirrors(&state);
-    Ok(state.into())
+    let canonical_repo = PathBuf::from(&repo_path)
+        .canonicalize()
+        .unwrap_or_else(|_| PathBuf::from(&repo_path))
+        .to_string_lossy()
+        .to_string();
+    let affected_ids: Vec<&str> = state
+        .projects
+        .iter()
+        .filter(|p| p.repo_root == canonical_repo || p.repo_root == repo_path)
+        .map(|p| p.project_id.as_str())
+        .collect();
+    let mirror_err =
+        sync_affected_repo_mirrors(&state, &affected_ids, &[], surface.as_deref());
+    let mut view: project_registry::ProjectRegistryView = state.into();
+    view.mirror_sync_error = mirror_err;
+    Ok(view)
 }
 
 #[tauri::command]
@@ -9524,7 +9632,11 @@ fn set_project_plan_path(
         )?
     };
     sync_surface_compatibility_mirrors(&state);
-    Ok(state.into())
+    let mirror_err =
+        sync_affected_repo_mirrors(&state, &[project_id.as_str()], &[], surface.as_deref());
+    let mut view: project_registry::ProjectRegistryView = state.into();
+    view.mirror_sync_error = mirror_err;
+    Ok(view)
 }
 
 #[tauri::command]
@@ -9534,7 +9646,12 @@ fn replace_project_plan_association(
     target_plan_path: String,
     surface: Option<String>,
 ) -> Result<project_registry::ProjectRegistryView, String> {
-    let _ = ensure_project_registry_loaded()?;
+    let before = ensure_project_registry_loaded()?;
+    let removed_repo = before
+        .projects
+        .iter()
+        .find(|p| p.project_id == source_project_id)
+        .map(|p| p.repo_root.clone());
     let registry_path = paths::project_registry_path();
     let state = if let Some(surface) = surface.as_deref() {
         project_registry::replace_project_plan_association_for_surface_at(
@@ -9553,7 +9670,32 @@ fn replace_project_plan_association(
         )?
     };
     sync_surface_compatibility_mirrors(&state);
-    Ok(state.into())
+    let canonical_target = PathBuf::from(&target_repo_path)
+        .canonicalize()
+        .unwrap_or_else(|_| PathBuf::from(&target_repo_path))
+        .to_string_lossy()
+        .to_string();
+    let affected_ids: Vec<&str> = state
+        .projects
+        .iter()
+        .filter(|p| {
+            p.project_id == source_project_id
+                || p.repo_root == canonical_target
+                || p.repo_root == target_repo_path
+        })
+        .map(|p| p.project_id.as_str())
+        .collect();
+    let mut removed_vec = Vec::new();
+    if let Some(ref old_repo) = removed_repo {
+        if !state.projects.iter().any(|p| p.project_id == source_project_id) {
+            removed_vec.push((source_project_id.as_str(), old_repo.as_str()));
+        }
+    }
+    let mirror_err =
+        sync_affected_repo_mirrors(&state, &affected_ids, &removed_vec, surface.as_deref());
+    let mut view: project_registry::ProjectRegistryView = state.into();
+    view.mirror_sync_error = mirror_err;
+    Ok(view)
 }
 
 #[tauri::command]
@@ -9582,7 +9724,12 @@ fn unregister_project_from_registry(
     project_id: String,
     surface: Option<String>,
 ) -> Result<project_registry::ProjectRegistryView, String> {
-    let _ = ensure_project_registry_loaded()?;
+    let before = ensure_project_registry_loaded()?;
+    let old_repo = before
+        .projects
+        .iter()
+        .find(|p| p.project_id == project_id)
+        .map(|p| p.repo_root.clone());
     let registry_path = paths::project_registry_path();
     let state = if let Some(surface) = surface.as_deref() {
         project_registry::unregister_project_surface_at(&registry_path, &project_id, surface)?
@@ -9590,7 +9737,34 @@ fn unregister_project_from_registry(
         project_registry::unregister_project_at(&registry_path, &project_id)?
     };
     sync_surface_compatibility_mirrors(&state);
-    Ok(state.into())
+    let mut removed_vec = Vec::new();
+    let mut affected_vec = Vec::new();
+    if state.projects.iter().any(|p| p.project_id == project_id) {
+        affected_vec.push(project_id.as_str());
+    } else if let Some(ref repo) = old_repo {
+        removed_vec.push((project_id.as_str(), repo.as_str()));
+    }
+    let mirror_err =
+        sync_affected_repo_mirrors(&state, &affected_vec, &removed_vec, surface.as_deref());
+    let mut view: project_registry::ProjectRegistryView = state.into();
+    view.mirror_sync_error = mirror_err;
+    Ok(view)
+}
+
+#[tauri::command]
+fn resync_repo_active_plan_mirror(
+    project_id: String,
+    surface: Option<String>,
+) -> Result<project_registry::ProjectRegistryView, String> {
+    let state = ensure_project_registry_loaded()?;
+    if !state.projects.iter().any(|p| p.project_id == project_id) {
+        return Err(format!("Project '{project_id}' is not registered"));
+    }
+    let mirror_err =
+        sync_affected_repo_mirrors(&state, &[project_id.as_str()], &[], surface.as_deref());
+    let mut view: project_registry::ProjectRegistryView = state.into();
+    view.mirror_sync_error = mirror_err;
+    Ok(view)
 }
 
 #[tauri::command]
@@ -9685,22 +9859,6 @@ fn set_workflow_role_assignment(
     assignment: plan_manager::RoleAssignment,
 ) -> Result<codex_review_settings::WorkflowRoleAssignmentView, String> {
     codex_review_settings::set_workflow_role_assignment(&surface, assignment)
-}
-
-#[tauri::command]
-fn launch_pinned_plan_workflow_for_selected_plan(
-    surface: String,
-    selected_plan_path: String,
-) -> Result<plan_manager::PinnedWorkflowLaunch, String> {
-    let _ = ensure_project_registry_loaded()?;
-    let registry_path = paths::project_registry_path();
-    let assignment = require_shared_workflow_role_assignment(&surface)?;
-    plan_manager::launch_pinned_plan_workflow_for_plan(
-        &registry_path,
-        &surface,
-        std::path::Path::new(&selected_plan_path),
-        assignment,
-    )
 }
 
 #[tauri::command]
@@ -10405,13 +10563,69 @@ async fn get_cli_auth_status(refresh: Option<bool>) -> Result<Vec<cli_tools::Cli
 }
 
 #[tauri::command]
-fn launch_cli_auth(tool_name: String) -> Result<(), String> {
-    cli_tools::launch_cli_auth(&tool_name)
+fn launch_cli_auth(app: tauri::AppHandle, tool_name: String) -> Result<(), String> {
+    let resource_dir = app.path().resource_dir().ok();
+    cli_tools::launch_cli_auth_with_resource_dir(&tool_name, resource_dir.as_deref())
+}
+
+#[tauri::command]
+fn open_dsh_web_ui() -> Result<cli_tools::DshOpenWebResponse, String> {
+    cli_tools::open_dsh_web_ui()
+}
+
+#[tauri::command]
+async fn test_dsh_api_connection() -> Result<cli_tools::DshApiConnectionTestResult, String> {
+    Ok(cli_tools::test_dsh_api_connection().await)
+}
+
+#[tauri::command]
+async fn get_antigravity_cli_status(
+    refresh: Option<bool>,
+) -> Result<cli_tools::AntigravityCliPreflightStatus, String> {
+    Ok(cli_tools::get_antigravity_cli_status(refresh).await)
+}
+
+#[tauri::command]
+async fn check_antigravity_cli_latest_version(
+) -> Result<cli_tools::AntigravityCliPreflightStatus, String> {
+    Ok(cli_tools::check_antigravity_cli_latest_version().await)
+}
+
+#[tauri::command]
+fn check_antigravity_stored_credential_presence() -> cli_tools::AntigravityStoredCredentialStatus {
+    if cfg!(windows) && reviewer_policy::is_dev_channel_runtime() {
+        cli_tools::query_antigravity_stored_credential_presence()
+    } else {
+        cli_tools::AntigravityStoredCredentialStatus::Unknown
+    }
 }
 
 #[tauri::command]
 fn open_node_download_page() -> Result<(), String> {
     cli_tools::open_node_download_page()
+}
+
+#[tauri::command]
+async fn check_node_winget_status() -> Result<cli_tools::NodeWingetUpdateInfo, String> {
+    Ok(cli_tools::check_node_winget_status().await)
+}
+
+#[tauri::command]
+async fn run_node_winget_action(
+    action: cli_tools::NodeWingetAction,
+    package_id: String,
+) -> Result<cli_tools::NodeWingetActionResult, String> {
+    cli_tools::run_node_winget_action(action, package_id).await
+}
+
+#[tauri::command]
+async fn check_npm_latest_status() -> Result<cli_tools::NpmUpdateInfo, String> {
+    Ok(cli_tools::check_npm_latest_status().await)
+}
+
+#[tauri::command]
+async fn run_npm_latest_upgrade() -> Result<cli_tools::NpmUpgradeResult, String> {
+    Ok(cli_tools::run_npm_latest_upgrade().await)
 }
 
 #[tauri::command]
@@ -12228,23 +12442,43 @@ pub(crate) const ZAI_PROVIDER_ID: &str = "zai";
 pub(crate) const ZAI_DISPLAY_NAME: &str = "GLM";
 /// The only direct GLM model verified against Z.ai's official documentation.
 pub(crate) const ZAI_DEFAULT_MODEL: &str = "glm-5.3";
-/// GLM models documented for the standard pay-as-you-go API (Z.ai API reference
-/// model enums: the text schema lists GLM-5.3 and GLM-5.2, the vision schema
-/// lists the two Flash codes with `glm-5.3-flashx` as its default).
-pub(crate) const ZAI_MODELS_PAY_AS_YOU_GO: [&str; 4] =
-    ["glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.2"];
-/// The only documented GLM model whose thinking may be turned off: the GLM-5.2
-/// guide documents `thinking.type: "disabled"` as an accepted value, while the
+/// GLM models documented for the direct Z.ai provider.
+/// Includes `glm-5.4` (Anthropic-compatible endpoint, pricing currently unknown/unlisted
+/// on standard PAYG while available on GLM Coding Plan) alongside the 5.3 / 5.2 series.
+pub(crate) const ZAI_MODELS_PAY_AS_YOU_GO: [&str; 5] =
+    ["glm-5.4", "glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.2"];
+/// Documented GLM models whose thinking may be turned off: GLM-5.4 and GLM-5.2
+/// document `thinking.type: "disabled"` as an accepted value, while the
 /// GLM-5.3 series states that reasoning can no longer be disabled.
-pub(crate) const ZAI_MODELS_THINKING_OPTIONAL: [&str; 1] = ["glm-5.2"];
-/// Reasoning-effort values documented for the GLM-5.3 / GLM-5.3-Flash series.
+pub(crate) const ZAI_MODELS_THINKING_OPTIONAL: [&str; 2] = ["glm-5.4", "glm-5.2"];
+/// Reasoning-effort values documented for the GLM-5.2 / GLM-5.3 / GLM-5.4 series.
 /// The wider API enum (medium / xhigh / minimal / none) is not documented as
 /// accepted by these models, so it is never offered or forwarded.
 pub(crate) const ZAI_REASONING_EFFORTS: [&str; 3] = ["low", "high", "max"];
-/// Stored default reasoning effort. GLM-5.3 is shipped with thinking always on
-/// and an `effort` axis documented as low/high/max with `max` as the default;
-/// the saved value is sent as `reasoning_effort` over Anthropic Messages.
+/// Stored default reasoning effort. GLM-5.3 and GLM-5.4 are documented with
+/// an `effort` axis of low/high/max and `max` as the default; the saved value
+/// is sent as `reasoning_effort` over Anthropic Messages.
 pub(crate) const ZAI_DEFAULT_REASONING_EFFORT: &str = "max";
+
+/// Model-scoped allowed reasoning efforts for direct Z.ai GLM models.
+pub(crate) fn zai_supported_reasoning_efforts(model: &str) -> &'static [&'static str] {
+    match model.trim() {
+        "glm-5.4" | "glm-5.3" | "glm-5.3-flash" | "glm-5.3-flashx" | "glm-5.2" => {
+            &ZAI_REASONING_EFFORTS
+        }
+        _ => &[],
+    }
+}
+
+/// Model-scoped default reasoning effort for direct Z.ai GLM models when omitted.
+pub(crate) fn zai_default_reasoning_effort(model: &str) -> Option<&'static str> {
+    match model.trim() {
+        "glm-5.4" | "glm-5.3" | "glm-5.3-flash" | "glm-5.3-flashx" => {
+            Some(ZAI_DEFAULT_REASONING_EFFORT)
+        }
+        _ => None,
+    }
+}
 
 /// Internal provider ID for Anthropic Direct.
 pub(crate) const ANTHROPIC_PROVIDER_ID: &str = "anthropic";
@@ -13452,6 +13686,8 @@ pub fn run() {
             get_codex_global_rules_template,
             install_codex_skill,
             update_codex_skill,
+            preview_codex_skill_repair,
+            repair_codex_skill,
             remove_codex_skill,
             restore_codex_skill_backup,
             migrate_codex_skill_quarantines,
@@ -13482,6 +13718,7 @@ pub fn run() {
             rename_project_in_registry,
             reorder_projects_in_registry,
             unregister_project_from_registry,
+            resync_repo_active_plan_mirror,
             resolve_project_migration_conflict,
             resolve_project_context,
             resolve_project_context_for_plan,
@@ -13489,7 +13726,6 @@ pub fn run() {
             set_project_role_assignment,
             get_workflow_role_assignment,
             set_workflow_role_assignment,
-            launch_pinned_plan_workflow_for_selected_plan,
             get_surface_plan_slots,
             set_active_plan_slot,
             get_active_plan,
@@ -13509,7 +13745,16 @@ pub fn run() {
             get_node_prerequisites_status,
             get_cli_auth_status,
             launch_cli_auth,
+            open_dsh_web_ui,
+            test_dsh_api_connection,
+            get_antigravity_cli_status,
+            check_antigravity_cli_latest_version,
+            check_antigravity_stored_credential_presence,
             open_node_download_page,
+            check_node_winget_status,
+            run_node_winget_action,
+            check_npm_latest_status,
+            run_npm_latest_upgrade,
             install_all_antigravity_commands,
             install_all_antigravity_mcp_commands,
             get_pov_direct_status,
@@ -13523,6 +13768,7 @@ pub fn run() {
             install_agent_opt_cli,
             init_agent_opt_workspace,
             adopt_agent_opt_workspace,
+            repair_agent_opt_workspace,
             enable_agent_opt_workspace,
             set_agent_opt_mode,
             update_agent_opt_config,
@@ -13581,7 +13827,12 @@ pub fn run() {
             orchestrator::auto_converge_resume_run,
             orchestrator::auto_converge_abort_run,
         ])
-        .run(tauri::generate_context!())
+        .run({
+            let context = tauri::generate_context!();
+            #[cfg(windows)]
+            webview2_diagnostics::install(context.config());
+            context
+        })
         .expect("error while running tauri application");
 }
 
@@ -17069,10 +17320,10 @@ mod tests {
             .unwrap_err();
         assert!(err.contains("not a model documented"), "{err}");
 
-        // Without an explicit contract selection, the documented pay-as-you-go
+        // Without an explicit contract selection, the documented direct GLM
         // models are allowed by default.
-        for model in ["glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.2"] {
-            let mode = if model == "glm-5.2" {
+        for model in ["glm-5.4", "glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.2"] {
+            let mode = if model == "glm-5.2" || model == "glm-5.4" {
                 Some("normal")
             } else {
                 Some("thinking")
@@ -17082,6 +17333,11 @@ mod tests {
                 "{model} must be allowed by default when unselected"
             );
         }
+        assert!(
+            validate_zai_model_selection(provider, "glm-5.4", Some("thinking"), Some("high"))
+                .is_ok(),
+            "glm-5.4 must also accept thinking mode with supported effort"
+        );
 
         // Only the documented effort axis is stored.
         let err =
@@ -25284,12 +25540,14 @@ mod tests {
             plan_revision: advanced_pin.sha256_hash.clone(),
             plan_file_identity: continued.file_identity.clone().unwrap_or_default(),
             workflow_run_id: "run-pinned-e2e".into(),
+            operation_id: String::new(),
             completed_work: vec![],
             modified_files: vec![],
             validation: vec![],
             reviewer: "Codex".into(),
             review_result: "PENDING".into(),
             unresolved_findings: vec![],
+            structured_findings: vec![],
             pending_work: vec![],
             timestamp: "now".into(),
         };

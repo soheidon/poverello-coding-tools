@@ -195,6 +195,19 @@ export default function AgentOptPanel({
             )}
           </div>
         )}
+        {inspection.registered && inspection.state !== "not_initialized" && inspection.state !== "not_installed" && (
+          <div style={{ display: "flex", justifyContent: "flex-end" }}>
+            <button
+              type="button"
+              className="btn"
+              disabled={isBusy || !cli?.installed || !cli?.supported_version}
+              onClick={() => void withWorkspaceAction(inspection.workspace_path, () => invoke("repair_agent_opt_workspace", { workspacePath: inspection.workspace_path }), "agentOpt.workspaceRepaired")}
+              data-testid="btn-repair-agentopt-workspace"
+            >
+              {t("agentOpt.repairHooksAndMcp")}
+            </button>
+          </div>
+        )}
         {inspection.config && (
           <div style={{ borderTop: "1px solid #eaeef2", paddingTop: 9 }}>
             {!inspection.registered || !inspection.config.raw_valid || !inspection.config.schema_supported ? (
@@ -239,7 +252,6 @@ export default function AgentOptPanel({
         }}
       >
         <strong>{t("agentOpt.globalHooks.title")}</strong>
-        <div style={{ color: "#57606a" }}>{t("agentOpt.globalHooks.scope")}</div>
         <div>
           <span>{t("agentOpt.globalHooks.pluginName")}: </span>
           <strong>wt-agent-hooks</strong>
@@ -247,23 +259,58 @@ export default function AgentOptPanel({
         </div>
         {globalHookDiagnostic.plugin_version && <div>{t("agentOpt.globalHooks.version", { version: globalHookDiagnostic.plugin_version })}</div>}
         {globalHookDiagnostic.event && <div>{t("agentOpt.globalHooks.event", { event: globalHookDiagnostic.event })}</div>}
+        {globalHookDiagnostic.state === "disabled" && (
+          <div style={{ color: "#57606a" }} data-testid="agentopt-global-hook-disabled-notice">
+            {t("agentOpt.globalHooks.disabledNonBlockingNotice")}
+            {globalHookDiagnostic.has_known_json_defect && <> {t("agentOpt.globalHooks.disabledDefectSummary")}</>}
+          </div>
+        )}
         {globalHookDiagnostic.state === "risk_pattern_detected" && <>
-          <div>{t("agentOpt.globalHooks.riskDescription")}</div>
-          <div>{t("agentOpt.globalHooks.manualRemediation")}</div>
-          <code style={{ alignSelf: "flex-start", padding: "3px 6px", background: "rgba(255,255,255,.8)", borderRadius: 4 }}>
-            agy plugin disable wt-agent-hooks
-          </code>
+          <div data-testid="agentopt-global-hook-risk-summary">{t("agentOpt.globalHooks.riskSummary")}</div>
           <button
             type="button"
             className="btn"
             disabled={isBusy}
             onClick={() => setConfirmDisableGlobalHook(true)}
             data-testid="btn-disable-wt-agent-hooks"
+            style={{ alignSelf: "flex-start" }}
           >
             {t("agentOpt.globalHooks.disableNow")}
           </button>
         </>}
-        <div style={{ color: "#57606a" }}>{t("agentOpt.globalHooks.diagnosticReadOnly")}</div>
+        <details data-testid="agentopt-global-hook-details" style={{ marginTop: 2 }}>
+          <summary
+            data-testid="agentopt-global-hook-details-summary"
+            style={{ cursor: "pointer", color: "#57606a", userSelect: "none" }}
+          >
+            {t("agentOpt.globalHooks.detailsSummary")}
+          </summary>
+          <div style={{ display: "flex", flexDirection: "column", gap: 5, marginTop: 6, color: "#57606a" }}>
+            <div>{t("agentOpt.globalHooks.scope")}</div>
+            {globalHookDiagnostic.state === "disabled" && globalHookDiagnostic.has_known_json_defect && (
+              <div data-testid="agentopt-global-hook-disabled-defect-detail">
+                {t("agentOpt.globalHooks.disabledDefectStillPresent")}
+              </div>
+            )}
+            {globalHookDiagnostic.state === "risk_pattern_detected" && <>
+              <div>{t("agentOpt.globalHooks.riskDescription")}</div>
+              <div>{t("agentOpt.globalHooks.manualRemediation")}</div>
+              <code style={{ alignSelf: "flex-start", padding: "3px 6px", background: "rgba(255,255,255,.8)", borderRadius: 4, color: "#24292f" }}>
+                agy plugin disable wt-agent-hooks
+              </code>
+            </>}
+            {globalHookDiagnostic.version_status === "known_json_fixed_v0_1_3" && (
+              <div data-testid="agentopt-global-hook-v013-notice">
+                {t("agentOpt.globalHooks.v013PartialFixNotice")}
+              </div>
+            )}
+            {globalHookDiagnostic.installed !== false && globalHookDiagnostic.state !== "unsupported_platform" && globalHookDiagnostic.state !== "cli_unavailable" && (
+              <div data-testid="agentopt-global-hook-wta-caveat">
+                {t("agentOpt.globalHooks.wtaSyncCaveat")}
+              </div>
+            )}
+          </div>
+        </details>
       </section>}
       {confirmDisableGlobalHook && <div
         role="dialog"

@@ -92,7 +92,20 @@ async fn exposes_plan_and_review_tools() {
     let client = DummyClientHandler.serve(client_transport).await.unwrap();
 
     let tools = client.list_all_tools().await.unwrap();
-    assert_eq!(tools.len(), 6);
+    assert_eq!(tools.len(), 12);
+    for expected in [
+        "resolve_selected_plan_context",
+        "launch_pinned_plan_workflow",
+        "resume_pinned_plan_workflow",
+        "get_plan_checkpoint",
+        "verify_plan_resumption",
+        "commit_plan_phase",
+    ] {
+        assert!(
+            tools.iter().any(|t| t.name == expected),
+            "missing plan lifecycle tool: {expected}"
+        );
+    }
 
     // 1. Verify plan tool
     let plan_tool = tools.iter().find(|t| t.name == "plan").expect("plan tool missing");
@@ -1117,4 +1130,282 @@ fn test_build_user_prompt_with_plan_context_and_frozen_plan() {
     assert!(prompt.contains("## Repository context\n\nrepo details"));
     assert!(prompt.contains("## Approved Frozen Implementation Plan\n\nExact Frozen Plan Body"));
     assert!(prompt.contains("## Constraints\n\nstrict mode"));
+}
+
+struct FakePlanLifecycleBackend;
+
+impl anthro_bridge_mcp_server::plan_lifecycle::PlanLifecycleBackend for FakePlanLifecycleBackend {
+    fn resolve_selected_plan_context(
+        &self,
+        surface: &str,
+        selected_plan_path: &str,
+    ) -> Result<anthro_bridge_mcp_server::plan_lifecycle::ResolvePlanContextOutput, String> {
+        use anthro_bridge_mcp_server::plan_lifecycle::*;
+        Ok(ResolvePlanContextOutput {
+            context: ResolvedPlanContextDto {
+                project_id: "proj-1".into(),
+                display_name: "Demo".into(),
+                surface: surface.into(),
+                repo_root: "C:/repo".into(),
+                plan_path: ".plan/test.md".into(),
+                resolved: true,
+            },
+            role_assignment: Some(RoleAssignmentDto {
+                planner_id: Some("codex_session".into()),
+                reviser_id: Some("codex_session".into()),
+            }),
+            role_error: None,
+            details: PlanFileDetailsDto {
+                rel_path: ".plan/test.md".into(),
+                abs_path: selected_plan_path.into(),
+                file_name: "test.md".into(),
+                title: "Test".into(),
+                status: Some("PLANNED".into()),
+                content: "# Test\n".into(),
+                sha256_hash: "abc".into(),
+                file_identity: Some("1:2".into()),
+                last_modified_unix: 100,
+            },
+            canonical_plan_revision: "rev1".into(),
+        })
+    }
+
+    fn launch_pinned_plan_workflow(
+        &self,
+        surface: &str,
+        selected_plan_path: &str,
+        workflow_run_id: &str,
+        launch_token: &str,
+    ) -> Result<anthro_bridge_mcp_server::plan_lifecycle::LaunchPlanWorkflowBackendOutput, String>
+    {
+        use anthro_bridge_mcp_server::plan_lifecycle::*;
+        if launch_token.trim().is_empty() || launch_token != "valid-launch-token" {
+            return Err("Unauthorized: invalid launch_token".into());
+        }
+        let resolved = self.resolve_selected_plan_context(surface, selected_plan_path)?;
+        Ok(LaunchPlanWorkflowBackendOutput {
+            context: resolved.context,
+            role_assignment: resolved.role_assignment.unwrap(),
+            pinned_target: PinnedWorkflowTargetDto {
+                project_id: Some("proj-1".into()),
+                repository: "C:/repo".into(),
+                surface: surface.into(),
+                slot_id: "proj-1".into(),
+                plan_path: ".plan/test.md".into(),
+                sha256_hash: "abc".into(),
+                file_identity: Some("1:2".into()),
+            },
+            details: resolved.details,
+            workflow_run_id: workflow_run_id.into(),
+            canonical_plan_revision: "rev1".into(),
+        })
+    }
+
+    fn resume_pinned_plan_workflow(
+        &self,
+        surface: &str,
+        selected_plan_path: &str,
+        _expected_run_id: &str,
+        _launch_token: &str,
+    ) -> Result<anthro_bridge_mcp_server::plan_lifecycle::ResumePlanWorkflowBackendOutput, String>
+    {
+        Err(format!("unused in fake: {surface} {selected_plan_path}"))
+    }
+
+    fn get_plan_checkpoint(
+        &self,
+        surface: &str,
+        selected_plan_path: &str,
+    ) -> Result<anthro_bridge_mcp_server::plan_lifecycle::GetPlanCheckpointOutput, String> {
+        use anthro_bridge_mcp_server::plan_lifecycle::*;
+        let resolved = self.resolve_selected_plan_context(surface, selected_plan_path)?;
+        Ok(GetPlanCheckpointOutput {
+            context: resolved.context,
+            details: resolved.details,
+            checkpoint: None,
+            canonical_plan_revision: "rev1".into(),
+        })
+    }
+
+    fn verify_plan_resumption(
+        &self,
+        _surface: &str,
+        _selected_plan_path: &str,
+        _pinned_target: Option<&anthro_bridge_mcp_server::plan_lifecycle::PinnedWorkflowTargetDto>,
+        _checkpoint: Option<&anthro_bridge_mcp_server::plan_lifecycle::ExecutionCheckpointDto>,
+    ) -> Result<anthro_bridge_mcp_server::plan_lifecycle::ResumptionPreflightDto, String> {
+        Err("unused in fake".into())
+    }
+
+    fn commit_plan_phase(
+        &self,
+        input: anthro_bridge_mcp_server::plan_lifecycle::CommitPlanPhaseInput,
+    ) -> Result<anthro_bridge_mcp_server::plan_lifecycle::CommitPlanPhaseOutput, String> {
+        use anthro_bridge_mcp_server::plan_lifecycle::*;
+        let mut next_pin = input.pinned_target.clone();
+        next_pin.sha256_hash = "def".into();
+        next_pin.file_identity = Some("1:3".into());
+        Ok(CommitPlanPhaseOutput {
+            details: PlanFileDetailsDto {
+                rel_path: ".plan/test.md".into(),
+                abs_path: "C:/repo/.plan/test.md".into(),
+                file_name: "test.md".into(),
+                title: "Test".into(),
+                status: Some("PLANNED".into()),
+                content: "# Test updated\n".into(),
+                sha256_hash: "def".into(),
+                file_identity: Some("1:3".into()),
+                last_modified_unix: 101,
+            },
+            pinned_target: next_pin,
+            workflow_run_id: input.workflow_run_id,
+            operation_id: input.operation_id,
+            plan_revision: "rev2".into(),
+            idempotent_replay: false,
+            journal_updated: true,
+        })
+    }
+}
+
+#[tokio::test]
+async fn mcp_plan_lifecycle_session_capability_isolation_and_read_write_separation() {
+    use std::sync::Arc;
+
+    let backend: Arc<dyn anthro_bridge_mcp_server::plan_lifecycle::PlanLifecycleBackend> =
+        Arc::new(FakePlanLifecycleBackend);
+
+    // Session A
+    let (srv_a, cli_a) = tokio::io::duplex(8192);
+    let tool_a = PlannerTool::with_plan_backend(
+        FakeProvider {
+            text: "unused".into(),
+        },
+        backend.clone(),
+    );
+    tokio::spawn(async move {
+        if let Ok(s) = tool_a.serve(srv_a).await {
+            let _ = s.waiting().await;
+        }
+    });
+    let client_a = DummyClientHandler.serve(cli_a).await.unwrap();
+
+    // Session B
+    let (srv_b, cli_b) = tokio::io::duplex(8192);
+    let tool_b = PlannerTool::with_plan_backend(
+        FakeProvider {
+            text: "unused".into(),
+        },
+        backend,
+    );
+    tokio::spawn(async move {
+        if let Ok(s) = tool_b.serve(srv_b).await {
+            let _ = s.waiting().await;
+        }
+    });
+    let client_b = DummyClientHandler.serve(cli_b).await.unwrap();
+
+    // 1. Launch in Session A -> requires host-issued workflow_run_id + launch_token
+    let bad_launch_args = serde_json::json!({
+        "surface": "codex",
+        "selected_plan_path": "C:/repo/.plan/test.md",
+        "workflow_run_id": "run_session_test_1",
+        "launch_token": "rogue-token"
+    });
+    let bad_launch_err = client_b
+        .call_tool(
+            CallToolRequestParams::new("launch_pinned_plan_workflow")
+                .with_arguments(bad_launch_args.as_object().unwrap().clone()),
+        )
+        .await
+        .unwrap_err();
+    assert!(bad_launch_err.to_string().contains("Unauthorized"));
+
+    let launch_args = serde_json::json!({
+        "surface": "codex",
+        "selected_plan_path": "C:/repo/.plan/test.md",
+        "workflow_run_id": "run_session_test_1",
+        "launch_token": "valid-launch-token"
+    });
+    let launch_res = client_a
+        .call_tool(
+            CallToolRequestParams::new("launch_pinned_plan_workflow")
+                .with_arguments(launch_args.as_object().unwrap().clone()),
+        )
+        .await
+        .unwrap();
+    let launch_text = launch_res.content[0].as_text().unwrap().text.clone();
+    let launch_json: serde_json::Value = serde_json::from_str(&launch_text).unwrap();
+    let cap_token = launch_json["capability_token"].as_str().unwrap().to_string();
+    let run_id = launch_json["workflow_run_id"].as_str().unwrap().to_string();
+    let pinned_target = launch_json["pinned_target"].clone();
+
+    let commit_args = serde_json::json!({
+        "capability_token": cap_token,
+        "pinned_target": pinned_target,
+        "workflow_run_id": run_id,
+        "operation_id": "op-1",
+        "expected_file_identity": "1:2",
+        "expected_sha256": "abc",
+        "checkpoint": {
+            "checkpoint_version": 1,
+            "workflow": "pov-plan-only",
+            "status": "PLAN_DRAFT",
+            "last_completed": "DRAFT",
+            "next_action": "REVIEW",
+            "repository": "C:/repo",
+            "active_plan": ".plan/test.md"
+        }
+    });
+
+    // 2. Session B CANNOT reuse Session A's capability_token
+    let cross_session_err = client_b
+        .call_tool(
+            CallToolRequestParams::new("commit_plan_phase")
+                .with_arguments(commit_args.as_object().unwrap().clone()),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        cross_session_err.to_string().contains("Unauthorized"),
+        "unexpected error: {:?}",
+        cross_session_err
+    );
+
+    // 3. Session A CANNOT use its token for a mismatched run_id
+    let mut wrong_run_args = commit_args.clone();
+    wrong_run_args["workflow_run_id"] = serde_json::json!("run_other");
+    let mismatch_err = client_a
+        .call_tool(
+            CallToolRequestParams::new("commit_plan_phase")
+                .with_arguments(wrong_run_args.as_object().unwrap().clone()),
+        )
+        .await
+        .unwrap_err();
+    assert!(mismatch_err.to_string().contains("Unauthorized"));
+
+    // 4. Session A succeeds with matching token + run + target
+    let ok_res = client_a
+        .call_tool(
+            CallToolRequestParams::new("commit_plan_phase")
+                .with_arguments(commit_args.as_object().unwrap().clone()),
+        )
+        .await
+        .unwrap();
+    let ok_text = ok_res.content[0].as_text().unwrap().text.clone();
+    let ok_json: serde_json::Value = serde_json::from_str(&ok_text).unwrap();
+    assert_eq!(ok_json["operation_id"], "op-1");
+
+    // 5. Read tools work in Session B without any capability_token
+    let read_args = serde_json::json!({
+        "surface": "codex",
+        "selected_plan_path": "C:/repo/.plan/test.md"
+    });
+    let read_res = client_b
+        .call_tool(
+            CallToolRequestParams::new("get_plan_checkpoint")
+                .with_arguments(read_args.as_object().unwrap().clone()),
+        )
+        .await
+        .unwrap();
+    assert!(!read_res.content.is_empty());
 }

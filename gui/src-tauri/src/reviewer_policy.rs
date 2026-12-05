@@ -85,6 +85,12 @@ pub struct DeepSeekReviewerConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AntigravityCliReviewerConfig {
+    pub model: String,
+    pub reasoning_effort: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ReviewerPolicyConfig {
     pub schema_version: u32,
     pub policy: ReviewerPolicy,
@@ -106,6 +112,8 @@ pub struct ReviewerPolicyConfig {
     pub codex: Option<CodexReviewerConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deepseek: Option<DeepSeekReviewerConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub antigravity_cli: Option<AntigravityCliReviewerConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority_reviewer: Option<AntigravityPriorityReviewer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -136,6 +144,7 @@ impl Default for ReviewerPolicyConfig {
             preset: None,
             codex: None,
             deepseek: None,
+            antigravity_cli: None,
             priority_reviewer: None,
             unconfirmed_migration: None,
             active_plan_path: None,
@@ -228,7 +237,32 @@ pub fn load_reviewer_catalog() -> Result<ReviewerCatalog, String> {
     })
 }
 
+pub fn is_dev_channel_runtime() -> bool {
+    cfg!(debug_assertions) && crate::paths::app_channel() == crate::paths::AppChannel::Dev
+}
+
+fn validate_antigravity_cli_config(cfg: &AntigravityCliReviewerConfig) -> Result<(), String> {
+    if cfg.model.trim().is_empty() {
+        return Err("antigravity_cli.model cannot be empty".to_string());
+    }
+    let allowed_efforts = ["low", "medium", "high", "xhigh", "max"];
+    if !allowed_efforts.contains(&cfg.reasoning_effort.as_str()) {
+        return Err(format!(
+            "Invalid antigravity_cli.reasoning_effort: '{}'. Allowed: low, medium, high, xhigh, max",
+            cfg.reasoning_effort
+        ));
+    }
+    Ok(())
+}
+
 pub fn validate_reviewer_policy_config(config: &ReviewerPolicyConfig) -> Result<(), String> {
+    validate_reviewer_policy_config_with_channel(config, is_dev_channel_runtime())
+}
+
+pub fn validate_reviewer_policy_config_with_channel(
+    config: &ReviewerPolicyConfig,
+    is_dev_channel: bool,
+) -> Result<(), String> {
     if config.schema_version != CURRENT_REVIEWER_POLICY_SCHEMA_VERSION {
         return Err(format!(
             "Invalid schema_version: expected {}, got {}",
@@ -240,7 +274,11 @@ pub fn validate_reviewer_policy_config(config: &ReviewerPolicyConfig) -> Result<
 
     if let Some(reviewers) = &config.build_reviewers {
         for r in reviewers {
-            if r != "antigravity" && r != "codex" && r != "deepseek" {
+            if r == "antigravity_cli" {
+                if !is_dev_channel {
+                    return Err("Reviewer 'antigravity_cli' is only available in dev builds".to_string());
+                }
+            } else if r != "antigravity" && r != "codex" && r != "deepseek" {
                 return Err(format!(
                     "Unknown reviewer in build_reviewers: '{r}'. Allowed: 'antigravity', 'codex', 'deepseek'"
                 ));
@@ -277,7 +315,11 @@ pub fn validate_reviewer_policy_config(config: &ReviewerPolicyConfig) -> Result<
 
     if let Some(reviewers) = &config.plan_reviewers {
         for r in reviewers {
-            if r != "antigravity" && r != "codex" && r != "deepseek" {
+            if r == "antigravity_cli" {
+                if !is_dev_channel {
+                    return Err("Reviewer 'antigravity_cli' is only available in dev builds".to_string());
+                }
+            } else if r != "antigravity" && r != "codex" && r != "deepseek" {
                 return Err(format!(
                     "Unknown reviewer in plan_reviewers: '{r}'. Allowed: 'antigravity', 'codex', 'deepseek'"
                 ));
@@ -310,6 +352,13 @@ pub fn validate_reviewer_policy_config(config: &ReviewerPolicyConfig) -> Result<
                 }
             }
         }
+    }
+
+    if let Some(ref agy_cfg) = config.antigravity_cli {
+        if !is_dev_channel {
+            return Err("antigravity_cli configuration is only allowed in dev builds".to_string());
+        }
+        validate_antigravity_cli_config(agy_cfg)?;
     }
 
     let effective_policy = if let Some(ref revs) = config.build_reviewers {
@@ -527,6 +576,7 @@ fn build_v2_migrated_config(old_policy: ReviewerPolicy) -> ReviewerPolicyConfig 
             preset: None,
             codex: None,
             deepseek: None,
+            antigravity_cli: None,
             priority_reviewer: None,
             unconfirmed_migration: Some(true),
             active_plan_path: None,
@@ -550,6 +600,7 @@ fn build_v2_migrated_config(old_policy: ReviewerPolicy) -> ReviewerPolicyConfig 
                 reasoning_effort: "high".to_string(),
             }),
             deepseek: None,
+            antigravity_cli: None,
             priority_reviewer: None,
             unconfirmed_migration: Some(true),
             active_plan_path: None,
@@ -573,6 +624,7 @@ fn build_v2_migrated_config(old_policy: ReviewerPolicy) -> ReviewerPolicyConfig 
                 model: "deepseek-flash".to_string(),
                 reasoning_effort: "high".to_string(),
             }),
+            antigravity_cli: None,
             priority_reviewer: None,
             unconfirmed_migration: Some(true),
             active_plan_path: None,
@@ -599,6 +651,7 @@ fn build_v2_migrated_config(old_policy: ReviewerPolicy) -> ReviewerPolicyConfig 
                 model: "deepseek-flash".to_string(),
                 reasoning_effort: "high".to_string(),
             }),
+            antigravity_cli: None,
             priority_reviewer: None,
             unconfirmed_migration: Some(true),
             active_plan_path: None,
@@ -687,6 +740,7 @@ where
             reviser_role: None,
             content_hash: Some(hash),
             plan_root_path: None,
+            antigravity_cli: None,
         });
     }
 
@@ -737,6 +791,7 @@ where
             reviser_role: None,
             content_hash: Some(hash),
             plan_root_path: None,
+            antigravity_cli: None,
         });
     }
 
@@ -778,6 +833,7 @@ where
             reviser_role: None,
             content_hash: Some(hash),
             plan_root_path: None,
+            antigravity_cli: None,
         });
     }
 
@@ -823,6 +879,7 @@ where
             reviser_role,
             content_hash: Some(hash),
             plan_root_path: None,
+            antigravity_cli: None,
         });
     }
 
@@ -929,6 +986,7 @@ where
             reviser_role: None,
             content_hash: Some(hash),
             plan_root_path: None,
+            antigravity_cli: None,
         });
     }
 
@@ -1730,6 +1788,7 @@ mod tests {
             reviser_role: None,
             content_hash: None,
             plan_root_path: None,
+            antigravity_cli: None,
         };
         let err = validate_reviewer_policy_config(&config).unwrap_err();
         assert!(err.contains("not eligible for Codex reviewer"));
@@ -1759,6 +1818,7 @@ mod tests {
             reviser_role: None,
             content_hash: None,
             plan_root_path: None,
+            antigravity_cli: None,
         };
         let err = validate_reviewer_policy_config(&config).unwrap_err();
         assert!(err.contains("Reasoning effort 'ultra' is not supported"));
@@ -1791,6 +1851,7 @@ mod tests {
             reviser_role: None,
             content_hash: None,
             plan_root_path: None,
+            antigravity_cli: None,
         };
         let err = validate_reviewer_policy_config(&config).unwrap_err();
         assert!(err.contains("not eligible for DeepSeek reviewer"));
@@ -1823,6 +1884,7 @@ mod tests {
             reviser_role: None,
             content_hash: None,
             plan_root_path: None,
+            antigravity_cli: None,
         };
         let err = validate_reviewer_policy_config(&config).unwrap_err();
         assert!(err.contains("Reasoning effort 'medium' is not supported"));
@@ -1855,6 +1917,7 @@ mod tests {
             reviser_role: None,
             content_hash: None,
             plan_root_path: None,
+            antigravity_cli: None,
         };
         let err = validate_reviewer_policy_config(&config).unwrap_err();
         assert!(err.contains("priority_reviewer is required"));
@@ -1881,6 +1944,7 @@ mod tests {
             reviser_role: None,
             content_hash: None,
             plan_root_path: None,
+            antigravity_cli: None,
         };
         let err1 = validate_reviewer_policy_config(&none_config).unwrap_err();
         assert!(err1.contains("priority_reviewer must be null"));
@@ -1907,6 +1971,7 @@ mod tests {
             reviser_role: None,
             content_hash: None,
             plan_root_path: None,
+            antigravity_cli: None,
         };
         let err2 = validate_reviewer_policy_config(&codex_config).unwrap_err();
         assert!(err2.contains("priority_reviewer must be null"));
@@ -1933,6 +1998,7 @@ mod tests {
             reviser_role: None,
             content_hash: None,
             plan_root_path: None,
+            antigravity_cli: None,
         };
         let err3 = validate_reviewer_policy_config(&deepseek_config).unwrap_err();
         assert!(err3.contains("priority_reviewer must be null"));
@@ -1966,6 +2032,7 @@ mod tests {
             reviser_role: None,
             content_hash: None,
             plan_root_path: None,
+            antigravity_cli: None,
         };
         assert!(validate_reviewer_policy_config(&fast).is_ok());
 
@@ -1995,6 +2062,7 @@ mod tests {
             reviser_role: None,
             content_hash: None,
             plan_root_path: None,
+            antigravity_cli: None,
         };
         assert!(validate_reviewer_policy_config(&standard).is_ok());
 
@@ -2024,6 +2092,7 @@ mod tests {
             reviser_role: None,
             content_hash: None,
             plan_root_path: None,
+            antigravity_cli: None,
         };
         assert!(validate_reviewer_policy_config(&strict).is_ok());
     }
@@ -2056,6 +2125,7 @@ mod tests {
             reviser_role: None,
             content_hash: None,
             plan_root_path: None,
+            antigravity_cli: None,
         };
 
         let err = save_reviewer_policy_at(&policy_path, &config, temp_skills.path(), None)
@@ -2118,6 +2188,7 @@ mod tests {
             reviser_role: None,
             content_hash: None,
             plan_root_path: None,
+            antigravity_cli: None,
         };
 
         let saved_codex = save_reviewer_policy_at(
@@ -2161,6 +2232,7 @@ mod tests {
             reviser_role: None,
             content_hash: None,
             plan_root_path: None,
+            antigravity_cli: None,
         };
 
         let saved_plus = save_reviewer_policy_at(
@@ -2204,6 +2276,7 @@ mod tests {
             reviser_role: None,
             content_hash: None,
             plan_root_path: None,
+            antigravity_cli: None,
         };
 
         let saved_ds_only = save_reviewer_policy_at(
@@ -2263,6 +2336,7 @@ mod tests {
             reviser_role: None,
             content_hash: None,
             plan_root_path: None,
+            antigravity_cli: None,
         };
 
         let updated = save_reviewer_policy_at(
@@ -2297,6 +2371,7 @@ mod tests {
             reviser_role: None,
             content_hash: None,
             plan_root_path: None,
+            antigravity_cli: None,
         };
 
         let conflict_err = save_reviewer_policy_at(
@@ -2370,6 +2445,7 @@ mod tests {
             reviser_role: None,
             content_hash: None,
             plan_root_path: None,
+            antigravity_cli: None,
         };
 
         let err = save_reviewer_policy_internal(
@@ -2515,6 +2591,7 @@ mod tests {
             reviser_role: Some("antigravity".to_string()),
             content_hash: None,
             plan_root_path: None,
+            antigravity_cli: None,
         };
 
         assert!(validate_reviewer_policy_config(&config).is_ok());
@@ -2562,6 +2639,7 @@ mod tests {
             reviser_role: Some("antigravity".to_string()),
             content_hash: None,
             plan_root_path: None,
+            antigravity_cli: None,
         };
 
         assert!(validate_reviewer_policy_config(&config).is_ok());
@@ -2605,6 +2683,7 @@ mod tests {
             reviser_role: None,
             content_hash: None,
             plan_root_path: None,
+            antigravity_cli: None,
         };
         assert!(validate_reviewer_policy_config(&config_antigravity).is_ok());
         let saved_ag = save_reviewer_policy_at(&policy_path, &config_antigravity, temp_skills.path(), None).unwrap();
@@ -2637,6 +2716,7 @@ mod tests {
             reviser_role: None,
             content_hash: None,
             plan_root_path: None,
+            antigravity_cli: None,
         };
         assert!(validate_reviewer_policy_config(&config_multi_external_missing_priority).is_err());
 
@@ -2685,6 +2765,7 @@ mod tests {
             reviser_role: None,
             content_hash: None,
             plan_root_path: None,
+            antigravity_cli: None,
         };
         assert!(validate_reviewer_policy_config(&config_all_three).is_ok());
         let saved_all = save_reviewer_policy_at(
@@ -2723,6 +2804,7 @@ mod tests {
             reviser_role: None,
             content_hash: None,
             plan_root_path: None,
+            antigravity_cli: None,
         };
         assert!(validate_reviewer_policy_config(&config_none).is_ok());
         let saved_none = save_reviewer_policy_at(
@@ -2802,6 +2884,7 @@ mod tests {
             reviser_role: None,
             content_hash: None,
             plan_root_path: None,
+            antigravity_cli: None,
         };
 
         assert!(validate_reviewer_policy_config(&config_inherit).is_ok());
@@ -2839,6 +2922,7 @@ mod tests {
             reviser_role: None,
             content_hash: None,
             plan_root_path: None,
+            antigravity_cli: None,
         };
 
         assert!(validate_reviewer_policy_config(&config_individual).is_ok());
@@ -2910,6 +2994,7 @@ mod tests {
                 reviser_role: None,
                 content_hash: None,
                 plan_root_path: None,
+                antigravity_cli: None,
             };
             assert!(
                 validate_reviewer_policy_config(&invalid_cfg).is_err(),
@@ -2990,5 +3075,29 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("Concurrent modification conflict"));
         assert_eq!(std::fs::read_to_string(&conflict_path).unwrap(), intervening);
+    }
+
+    #[test]
+    fn antigravity_cli_is_dev_only_and_distinct_from_antigravity_session_reviewer() {
+        let mut cfg = ReviewerPolicyConfig::default();
+        cfg.build_reviewers = Some(vec!["antigravity_cli".to_string()]);
+        cfg.antigravity_cli = Some(AntigravityCliReviewerConfig {
+            model: "gemini-4-neon-medium".to_string(),
+            reasoning_effort: "medium".to_string(),
+        });
+
+        // Stable/non-dev channel must reject antigravity_cli
+        let stable_err = validate_reviewer_policy_config_with_channel(&cfg, false).unwrap_err();
+        assert!(stable_err.contains("only available in dev builds"));
+
+        // Dev channel accepts antigravity_cli
+        assert!(validate_reviewer_policy_config_with_channel(&cfg, true).is_ok());
+
+        // Existing session self-review ("antigravity") remains allowed on both channels
+        let mut session_cfg = ReviewerPolicyConfig::default();
+        session_cfg.policy = ReviewerPolicy::Antigravity;
+        session_cfg.build_reviewers = Some(vec!["antigravity".to_string()]);
+        assert!(validate_reviewer_policy_config_with_channel(&session_cfg, false).is_ok());
+        assert!(validate_reviewer_policy_config_with_channel(&session_cfg, true).is_ok());
     }
 }

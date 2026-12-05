@@ -171,6 +171,7 @@ describe("GatewayProfileSection component", () => {
     const selects = await screen.findAllByRole("combobox");
     await userEvent.selectOptions(selects[0], "zai");
     expect(Array.from((selects[1] as HTMLSelectElement).options).map((option) => option.value)).toEqual([
+      "glm-5.4",
       "glm-5.2",
       "glm-5.3",
       "glm-5.3-flash",

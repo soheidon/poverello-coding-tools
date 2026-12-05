@@ -905,12 +905,14 @@ describe("Direct GLM (zai) provider controls", () => {
     for (const select of modelSelects) {
       const options = select.querySelectorAll("option");
       expect(Array.from(options).map((o) => o.value)).toEqual([
+        "glm-5.4",
         "glm-5.3",
         "glm-5.3-flash",
         "glm-5.3-flashx",
         "glm-5.2",
       ]);
       expect(Array.from(options).map((o) => o.textContent)).toEqual([
+        "GLM-5.4",
         "GLM-5.3",
         "GLM-5.3 Flash",
         "GLM-5.3 FlashX",
@@ -954,6 +956,7 @@ describe("Direct GLM (zai) provider controls", () => {
     expect(selects).toHaveLength(3);
     for (const select of selects) {
       expect(Array.from(select.querySelectorAll("option")).map((o) => o.value)).toEqual([
+        "glm-5.4",
         "glm-5.3",
         "glm-5.3-flash",
         "glm-5.3-flashx",
@@ -1018,6 +1021,7 @@ describe("Direct GLM (zai) provider controls", () => {
       .filter((select) => queryOptions(select)?.includes("GLM-5.3"));
     for (const select of modelSelects) {
       expect(Array.from(select.querySelectorAll("option")).map((o) => o.value)).toEqual([
+        "glm-5.4",
         "glm-5.3",
         "glm-5.3-flash",
         "glm-5.3-flashx",

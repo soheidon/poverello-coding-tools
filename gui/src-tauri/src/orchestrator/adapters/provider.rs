@@ -190,7 +190,9 @@ impl ProviderAdapter {
                 )
                 .into());
             }
-            if model == "glm-5.2" && profile.thinking_mode.as_deref() == Some("normal") {
+            if crate::ZAI_MODELS_THINKING_OPTIONAL.contains(&model)
+                && profile.thinking_mode.as_deref() == Some("normal")
+            {
                 body["thinking"] = json!({"type": "disabled"});
             } else {
                 if profile.thinking_mode.as_deref() == Some("normal") {
@@ -199,12 +201,14 @@ impl ProviderAdapter {
                     );
                 }
                 body["thinking"] = json!({"type": "enabled"});
+                let allowed_efforts = crate::zai_supported_reasoning_efforts(model);
                 let effort = profile.reasoning_effort.as_deref().unwrap_or(crate::ZAI_DEFAULT_REASONING_EFFORT);
-                if !crate::ZAI_REASONING_EFFORTS.contains(&effort) {
+                if !allowed_efforts.contains(&effort) {
                     return Err(format!(
-                        "Unsupported reasoning effort '{}' for GLM model. Allowed: {}",
+                        "Unsupported reasoning effort '{}' for GLM model '{}'. Allowed: {}",
                         effort,
-                        crate::ZAI_REASONING_EFFORTS.join(", ")
+                        model,
+                        allowed_efforts.join(", ")
                     )
                     .into());
                 }
@@ -384,7 +388,7 @@ pub(crate) fn parse_provider_usage(parsed: &Value, provider_id: &str) -> Option<
     }
 
     match provider_id {
-        "anthropic" => {
+        "anthropic" | "zai" => {
             let input_tokens = usage_val.get("input_tokens").and_then(extract_non_negative_u64);
             let output_tokens = usage_val.get("output_tokens").and_then(extract_non_negative_u64);
             let cache_read_tokens = usage_val
@@ -986,6 +990,90 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn zai_provider_supports_glm54_with_thinking_and_unknown_cost() {
+        let (endpoint, rx, server) = receive_request_custom(None);
+        let adapter = ProviderAdapter {
+            endpoint_override: Some(endpoint),
+            api_key_override: Some("test-key".into()),
+            ..ProviderAdapter::new()
+        };
+        let mut in_data = input(Some("zai"));
+        in_data.profile.model = Some("glm-5.4".into());
+        in_data.profile.thinking_mode = Some("normal".into());
+        in_data.profile.reasoning_effort = Some("high".into());
+        let output = adapter.execute(&in_data, None).await.unwrap();
+        let (headers, body) = rx.recv().unwrap().unwrap();
+        server.join().unwrap();
+
+        assert_eq!(body["model"], "glm-5.4");
+        assert_eq!(body["thinking"], json!({"type": "disabled"}));
+        assert!(body.get("reasoning_effort").is_none());
+        assert_eq!(output.model_used, "glm-5.4");
+        assert!(headers.contains("x-api-key: test-key"));
+        assert!(headers.contains("anthropic-version: 2023-06-01"));
+
+        // Unknown pricing must yield None (unpriced), never $0.00 or another model's rate.
+        let usage = crate::orchestrator::adapters::NormalizedUsage {
+            input_tokens: Some(100),
+            output_tokens: Some(50),
+            cache_read_tokens: Some(0),
+            cache_write_tokens: Some(0),
+            raw_total_tokens: None,
+        };
+        assert!(crate::orchestrator::cost::estimate_dispatch_cost(
+            Some("zai"),
+            Some("glm-5.4"),
+            Some(&usage)
+        )
+        .is_none());
+
+        // Enabled thinking with explicit effort "high" and measured usage
+        let resp_str = json!({
+            "id": "msg_54_high",
+            "type": "message",
+            "role": "assistant",
+            "content": [{ "type": "text", "text": "ok" }],
+            "usage": { "input_tokens": 11, "output_tokens": 22 }
+        })
+        .to_string();
+        let (endpoint2, rx2, server2) = receive_request_custom(Some(&resp_str));
+        let adapter2 = ProviderAdapter {
+            endpoint_override: Some(endpoint2),
+            api_key_override: Some("test-key".into()),
+            ..ProviderAdapter::new()
+        };
+        let mut in_high = input(Some("zai"));
+        in_high.profile.model = Some("glm-5.4".into());
+        in_high.profile.thinking_mode = Some("thinking".into());
+        in_high.profile.reasoning_effort = Some("high".into());
+        let out_high = adapter2.execute(&in_high, None).await.unwrap();
+        let (_h2, body2) = rx2.recv().unwrap().unwrap();
+        server2.join().unwrap();
+        assert_eq!(body2["model"], "glm-5.4");
+        assert_eq!(body2["thinking"], json!({"type": "enabled"}));
+        assert_eq!(body2["reasoning_effort"], "high");
+        assert!(out_high.usage.is_some());
+
+        // Enabled thinking with omitted effort -> defaults to "max"
+        let (endpoint3, rx3, server3) = receive_request_custom(None);
+        let adapter3 = ProviderAdapter {
+            endpoint_override: Some(endpoint3),
+            api_key_override: Some("test-key".into()),
+            ..ProviderAdapter::new()
+        };
+        let mut in_default = input(Some("zai"));
+        in_default.profile.model = Some("glm-5.4".into());
+        in_default.profile.thinking_mode = Some("thinking".into());
+        in_default.profile.reasoning_effort = None;
+        let _out_def = adapter3.execute(&in_default, None).await.unwrap();
+        let (_h3, body3) = rx3.recv().unwrap().unwrap();
+        server3.join().unwrap();
+        assert_eq!(body3["model"], "glm-5.4");
+        assert_eq!(body3["thinking"], json!({"type": "enabled"}));
+        assert_eq!(body3["reasoning_effort"], "max");
+    }
+
+    #[tokio::test]
     async fn zai_provider_handles_thinking_only_max_tokens_response() {
         let fixture = json!({
             "id": "msg_flash_1",
@@ -1108,8 +1196,17 @@ mod tests {
 
         assert_eq!(output.content, "final extracted plan content");
         assert!(!output.content.contains("analyzing request deeply..."));
-        assert_eq!(output.tokens_used, None);
-        assert_eq!(output.usage, None);
+        assert_eq!(output.tokens_used, Some(90));
+        assert_eq!(
+            output.usage,
+            Some(NormalizedUsage {
+                input_tokens: Some(10),
+                output_tokens: Some(80),
+                raw_total_tokens: None,
+                cache_read_tokens: None,
+                cache_write_tokens: None,
+            })
+        );
         assert_eq!(output.model_used, "glm-5.3-flash");
     }
 
@@ -1146,8 +1243,17 @@ mod tests {
         server.join().unwrap();
 
         assert_eq!(output.content, "ordinary text response");
-        assert_eq!(output.tokens_used, None);
-        assert_eq!(output.usage, None);
+        assert_eq!(output.tokens_used, Some(28));
+        assert_eq!(
+            output.usage,
+            Some(NormalizedUsage {
+                input_tokens: Some(8),
+                output_tokens: Some(20),
+                raw_total_tokens: None,
+                cache_read_tokens: None,
+                cache_write_tokens: None,
+            })
+        );
         assert_eq!(output.model_used, "glm-5.2");
     }
 
@@ -2380,16 +2486,28 @@ mod tests {
         });
 
         // 1. Supported providers with verified documentation return Some(NormalizedUsage)
-        for supported_id in &["anthropic", "deepseek", "openrouter", "mimo", "kimi"] {
+        for supported_id in &["anthropic", "zai", "deepseek", "openrouter", "mimo", "kimi"] {
             assert!(
                 parse_provider_usage(&sample_usage, supported_id).is_some(),
                 "Provider '{}' must return Some(NormalizedUsage)",
                 supported_id
             );
         }
+        let zai_parsed = parse_provider_usage(&json!({
+            "usage": {
+                "input_tokens": 120,
+                "output_tokens": 45,
+                "cache_read_input_tokens": 30,
+                "cache_creation_input_tokens": 10
+            }
+        }), "zai").expect("zai usage must parse Anthropic-compatible fields");
+        assert_eq!(zai_parsed.input_tokens, Some(120));
+        assert_eq!(zai_parsed.output_tokens, Some(45));
+        assert_eq!(zai_parsed.cache_read_tokens, Some(30));
+        assert_eq!(zai_parsed.cache_write_tokens, Some(10));
 
         // 2. Providers without verified official usage contract must return None
-        for unverified_id in &["zai", "kimi_code", "minimax"] {
+        for unverified_id in &["kimi_code", "minimax"] {
             let res = parse_provider_usage(&sample_usage, unverified_id);
             assert_eq!(
                 res, None,

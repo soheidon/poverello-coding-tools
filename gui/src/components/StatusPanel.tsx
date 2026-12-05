@@ -122,7 +122,9 @@ export default function StatusPanel({ health, healthError, healthLoading, refres
         const resolveImgB64 = isOr && entry.supports_image_base64 == null ? (caps?.supports_image_base64 ?? null) : (entry.supports_image_base64 ?? vis);
         const resolveVidUrl = isOr && entry.supports_video_url == null ? (caps?.supports_video_url ?? null) : (entry.supports_video_url ?? vid);
         const resolveVidB64 = isOr && entry.supports_video_base64 == null ? (caps?.supports_video_base64 ?? null) : (entry.supports_video_base64 ?? vid);
-        const pricing = MODEL_PRICING[entry.upstream_model];
+        const pricing =
+          (activeProviderId ? MODEL_PRICING[`${activeProviderId}:${entry.upstream_model}`] : undefined) ??
+          MODEL_PRICING[entry.upstream_model];
         const orPrice = orPricing.get(entry.upstream_model);
         routedModels.push({
           gateway: shell.name,
