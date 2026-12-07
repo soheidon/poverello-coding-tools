@@ -11,10 +11,22 @@ export default defineConfig(async () => ({
       output: {
         manualChunks(id) {
           if (id.includes("node_modules")) {
+            const m = id.match(/node_modules[/\\](@[^/\\]+[/\\][^/\\]+|[^/\\]+)/);
+            if (m) {
+              return `vendor-${m[1].replace(/[@/\\]/g, "-")}`;
+            }
             return "vendor";
           }
           if (id.includes("i18n")) {
+            const langMatch = id.match(/i18n[/\\]lang[/\\]([^/\\]+)\.ts$/);
+            if (langMatch) {
+              return `i18n-${langMatch[1]}`;
+            }
             return "i18n";
+          }
+          const compMatch = id.match(/src[/\\]components[/\\]([^/\\]+)\.tsx$/);
+          if (compMatch) {
+            return `comp-${compMatch[1]}`;
           }
         },
       },

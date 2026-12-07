@@ -3918,7 +3918,21 @@ pub fn evaluate_npm_node_compatibility(
 fn parse_npm_latest_metadata(stdout: &str) -> Result<(String, Option<String>), String> {
     let json: serde_json::Value = serde_json::from_str(stdout.trim())
         .map_err(|e| format!("Failed to parse npm metadata JSON: {e}"))?;
-    let version_raw = json
+    let meta = match &json {
+        serde_json::Value::Object(_) => &json,
+        serde_json::Value::Array(items) => {
+            if items.len() != 1 {
+                return Err("npm metadata JSON is missing 'version'.".to_string());
+            }
+            match &items[0] {
+                obj @ serde_json::Value::Object(_) => obj,
+                _ => return Err("npm metadata JSON is missing 'version'.".to_string()),
+            }
+        }
+        _ => return Err("npm metadata JSON is missing 'version'.".to_string()),
+    };
+
+    let version_raw = meta
         .get("version")
         .and_then(|v| v.as_str())
         .map(str::trim)
@@ -3929,7 +3943,7 @@ fn parse_npm_latest_metadata(stdout: &str) -> Result<(String, Option<String>), S
     semver::Version::parse(clean_version)
         .map_err(|e| format!("Invalid npm version '{version_raw}': {e}"))?;
 
-    let engines_node = json
+    let engines_node = meta
         .get("engines")
         .and_then(|e| e.get("node"))
         .and_then(|n| n.as_str())
@@ -6263,6 +6277,147 @@ pub async fn get_antigravity_cli_status(refresh: Option<bool>) -> AntigravityCli
         );
     }
     status
+}
+
+struct AntigravityUpdateFlagGuard<'a>(&'a AtomicBool);
+
+impl Drop for AntigravityUpdateFlagGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+pub async fn update_antigravity_cli_internal<FV, FutV, FU, FutU, FR, FutR>(
+    agy_path: Option<&Path>,
+    state: &AntigravityAuthState,
+    version_fn: FV,
+    update_fn: FU,
+    recheck_fn: FR,
+) -> Result<AntigravityCliPreflightStatus, String>
+where
+    FV: FnOnce(PathBuf) -> FutV,
+    FutV: std::future::Future<Output = Option<String>>,
+    FU: FnOnce(PathBuf) -> FutU,
+    FutU: std::future::Future<Output = AntigravityProcessOutcome>,
+    FR: FnOnce() -> FutR,
+    FutR: std::future::Future<Output = AntigravityCliPreflightStatus>,
+{
+    if state.unconfirmed_processes() > 0 {
+        return Err("Previous Antigravity CLI process termination is unconfirmed.".to_string());
+    }
+
+    let exe = validate_antigravity_cli_exe_path(agy_path)?;
+
+    if state
+        .update_in_progress
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("Antigravity CLI update is already in progress.".to_string());
+    }
+    let flag_guard = AntigravityUpdateFlagGuard(&state.update_in_progress);
+    let Ok(exec_write_guard) = state.exec_lock.try_write() else {
+        return Err("Antigravity CLI is currently busy; try again shortly.".to_string());
+    };
+
+    let current_status_gen = state.current_status_generation();
+    let cached_latest = {
+        let guard = state.latest_cache.lock().unwrap();
+        match guard.as_ref() {
+            Some((cached_at, latest, _ts, cached_gen))
+                if cached_at.elapsed() < CLI_TOOLS_CACHE_TTL && *cached_gen == current_status_gen =>
+            {
+                latest.clone()
+            }
+            _ => {
+                return Err(
+                    "Antigravity CLI latest version check is missing or expired. Please check for updates first."
+                        .to_string(),
+                );
+            }
+        }
+    };
+
+    let installed_ver = version_fn(exe.clone()).await;
+    if !compute_antigravity_update_available(installed_ver.as_deref(), Some(cached_latest.as_str()))
+    {
+        return Err(
+            "Antigravity CLI is already up to date or installed version could not be verified."
+                .to_string(),
+        );
+    }
+
+    let outcome = update_fn(exe).await;
+    if !outcome.termination_confirmed {
+        state.record_unconfirmed_process();
+        return Err("Failed to confirm Antigravity CLI update process termination.".to_string());
+    }
+    if outcome.timed_out {
+        return Err("Timed out updating Antigravity CLI.".to_string());
+    }
+    if !outcome.drain_completed {
+        return Err("Failed to drain Antigravity CLI update output.".to_string());
+    }
+    if outcome.exit_code != Some(0) {
+        let detail = if !outcome.stderr.trim().is_empty() {
+            outcome.stderr.trim().to_string()
+        } else if !outcome.stdout.trim().is_empty() {
+            outcome.stdout.trim().to_string()
+        } else {
+            format!("exit code {:?}", outcome.exit_code)
+        };
+        return Err(format!("Antigravity CLI update failed: {detail}"));
+    }
+
+    state.invalidate();
+    drop(exec_write_guard);
+    drop(flag_guard);
+
+    Ok(recheck_fn().await)
+}
+
+pub async fn update_antigravity_cli() -> Result<AntigravityCliPreflightStatus, String> {
+    let exe_path = default_antigravity_cli_exe_path();
+    update_antigravity_cli_internal(
+        exe_path.as_deref(),
+        &ANTIGRAVITY_CLI_AUTH_STATE,
+        |exe| async move {
+            tokio::task::spawn_blocking(move || {
+                probe_antigravity_cli_version_at(
+                    Some(&exe),
+                    true,
+                    &ANTIGRAVITY_CLI_AUTH_STATE,
+                    Duration::from_secs(5),
+                )
+            })
+            .await
+            .ok()
+            .flatten()
+        },
+        |exe| async move {
+            tokio::task::spawn_blocking(move || {
+                run_antigravity_cli_command_bounded_drain_tail(
+                    &exe,
+                    &["update"],
+                    None,
+                    Duration::from_secs(120),
+                    256 * 1024,
+                )
+            })
+            .await
+            .unwrap_or_else(|_| AntigravityProcessOutcome {
+                exit_code: None,
+                stdout: String::new(),
+                stderr: "Antigravity CLI update task failed.".to_string(),
+                timed_out: false,
+                overflowed: false,
+                termination_confirmed: true,
+                drain_completed: false,
+            })
+        },
+        || get_antigravity_cli_status(Some(true)),
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -8844,6 +8999,306 @@ mod tests {
         assert!(!l_missing.auth_check_supported);
     }
 
+    #[tokio::test]
+    async fn test_update_antigravity_cli_safety_and_lifecycle() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "agy-update-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let fake_exe = temp_dir.join("agy.exe");
+        std::fs::write(&fake_exe, b"fake").unwrap();
+
+        let make_status = |installed_ver: &str, latest_ver: Option<&str>, update_avail: bool| {
+            AntigravityCliPreflightStatus {
+                is_dev_channel: true,
+                installed: true,
+                path: Some(fake_exe.display().to_string()),
+                sha256: Some("abc".to_string()),
+                installed_version: Some(installed_ver.to_string()),
+                readiness: "available".to_string(),
+                auth_status: "authenticated".to_string(),
+                auth_check_supported: true,
+                auth_checked_at: None,
+                auth_generation: 2,
+                status_generation: 2,
+                latest_check_supported: true,
+                latest_version: latest_ver.map(|s| s.to_string()),
+                update_available: update_avail,
+                latest_checked_at: None,
+                latest_check_error: None,
+                outcome_unknown: None,
+                effective_home: None,
+                status_checked_at: None,
+                can_launch_login: true,
+                reasons: vec![],
+                profile_retention_notice: String::new(),
+            }
+        };
+
+        // 1. Happy path: valid TTL & generation -> runs update once, invalidates, unlocks, rechecks
+        let state = AntigravityAuthState::new();
+        {
+            let mut g = state.latest_cache.lock().unwrap();
+            *g = Some((
+                Instant::now(),
+                "1.5.25".to_string(),
+                "2026-12-07T00:00:00Z".to_string(),
+                state.current_status_generation(),
+            ));
+        }
+        let update_calls = AtomicUsize::new(0);
+        let recheck_calls = AtomicUsize::new(0);
+        let ok_res = update_antigravity_cli_internal(
+            Some(&fake_exe),
+            &state,
+            |_| async { Some("1.5.24".to_string()) },
+            |_| async {
+                update_calls.fetch_add(1, Ordering::SeqCst);
+                AntigravityProcessOutcome {
+                    exit_code: Some(0),
+                    stdout: "updated".to_string(),
+                    stderr: String::new(),
+                    timed_out: false,
+                    overflowed: false,
+                    termination_confirmed: true,
+                    drain_completed: true,
+                }
+            },
+            || async {
+                recheck_calls.fetch_add(1, Ordering::SeqCst);
+                assert!(!state.update_in_progress.load(Ordering::SeqCst));
+                assert!(state.exec_lock.try_write().is_ok());
+                make_status("1.5.25", Some("1.5.25"), false)
+            },
+        )
+        .await
+        .expect("happy path update should succeed");
+        assert_eq!(update_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(recheck_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(ok_res.installed_version.as_deref(), Some("1.5.25"));
+        assert!(!ok_res.update_available);
+        assert!(state.latest_cache.lock().unwrap().is_none());
+
+        // 2. Exclusive locks: update_in_progress == true or exec_lock held -> 0 launches
+        state.update_in_progress.store(true, Ordering::SeqCst);
+        let busy_flag = update_antigravity_cli_internal(
+            Some(&fake_exe),
+            &state,
+            |_| async { unreachable!() },
+            |_| async { unreachable!() },
+            || async { unreachable!() },
+        )
+        .await;
+        assert!(busy_flag.is_err());
+        state.update_in_progress.store(false, Ordering::SeqCst);
+
+        let _read_guard = state.exec_lock.read().await;
+        let busy_lock = update_antigravity_cli_internal(
+            Some(&fake_exe),
+            &state,
+            |_| async { unreachable!() },
+            |_| async { unreachable!() },
+            || async { unreachable!() },
+        )
+        .await;
+        assert!(busy_lock.is_err());
+        assert!(!state.update_in_progress.load(Ordering::SeqCst));
+        drop(_read_guard);
+
+        // 3. Unconfirmed processes > 0 -> 0 launches
+        let unconfirmed_state = AntigravityAuthState::new();
+        unconfirmed_state.record_unconfirmed_process();
+        assert!(update_antigravity_cli_internal(
+            Some(&fake_exe),
+            &unconfirmed_state,
+            |_| async { unreachable!() },
+            |_| async { unreachable!() },
+            || async { unreachable!() },
+        )
+        .await
+        .is_err());
+
+        // 4. Fixed-path validation rejection (non-regular file / directory, plus symlink on unix or dir on all)
+        assert!(update_antigravity_cli_internal(
+            Some(&temp_dir),
+            &state,
+            |_| async { unreachable!() },
+            |_| async { unreachable!() },
+            || async { unreachable!() },
+        )
+        .await
+        .is_err());
+
+        // 5. Pre-flight cache rejections: missing, expired TTL, mismatched generation, already up-to-date
+        *state.latest_cache.lock().unwrap() = None;
+        assert!(update_antigravity_cli_internal(
+            Some(&fake_exe),
+            &state,
+            |_| async { unreachable!() },
+            |_| async { unreachable!() },
+            || async { unreachable!() },
+        )
+        .await
+        .is_err());
+        assert!(!state.update_in_progress.load(Ordering::SeqCst));
+        assert!(state.exec_lock.try_write().is_ok());
+
+        *state.latest_cache.lock().unwrap() = Some((
+            Instant::now() - CLI_TOOLS_CACHE_TTL - Duration::from_secs(1),
+            "1.5.25".to_string(),
+            "2026-12-07T00:00:00Z".to_string(),
+            state.current_status_generation(),
+        ));
+        assert!(update_antigravity_cli_internal(
+            Some(&fake_exe),
+            &state,
+            |_| async { unreachable!() },
+            |_| async { unreachable!() },
+            || async { unreachable!() },
+        )
+        .await
+        .is_err());
+
+        *state.latest_cache.lock().unwrap() = Some((
+            Instant::now(),
+            "1.5.25".to_string(),
+            "2026-12-07T00:00:00Z".to_string(),
+            state.current_status_generation() + 99,
+        ));
+        assert!(update_antigravity_cli_internal(
+            Some(&fake_exe),
+            &state,
+            |_| async { unreachable!() },
+            |_| async { unreachable!() },
+            || async { unreachable!() },
+        )
+        .await
+        .is_err());
+
+        *state.latest_cache.lock().unwrap() = Some((
+            Instant::now(),
+            "1.5.25".to_string(),
+            "2026-12-07T00:00:00Z".to_string(),
+            state.current_status_generation(),
+        ));
+        assert!(update_antigravity_cli_internal(
+            Some(&fake_exe),
+            &state,
+            |_| async { Some("1.5.25".to_string()) },
+            |_| async { unreachable!() },
+            || async { unreachable!() },
+        )
+        .await
+        .is_err());
+
+        // 6. !termination_confirmed -> increments unconfirmed_processes, no recheck, releases locks
+        let term_state = AntigravityAuthState::new();
+        *term_state.latest_cache.lock().unwrap() = Some((
+            Instant::now(),
+            "1.5.25".to_string(),
+            "2026-12-07T00:00:00Z".to_string(),
+            term_state.current_status_generation(),
+        ));
+        assert!(update_antigravity_cli_internal(
+            Some(&fake_exe),
+            &term_state,
+            |_| async { Some("1.5.24".to_string()) },
+            |_| async {
+                AntigravityProcessOutcome {
+                    exit_code: None,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    timed_out: true,
+                    overflowed: false,
+                    termination_confirmed: false,
+                    drain_completed: false,
+                }
+            },
+            || async { unreachable!() },
+        )
+        .await
+        .is_err());
+        assert_eq!(term_state.unconfirmed_processes(), 1);
+        assert!(!term_state.update_in_progress.load(Ordering::SeqCst));
+        assert!(term_state.exec_lock.try_write().is_ok());
+
+        // 7. !drain_completed -> error, no recheck, releases locks
+        assert!(update_antigravity_cli_internal(
+            Some(&fake_exe),
+            &state,
+            |_| async { Some("1.5.24".to_string()) },
+            |_| async {
+                AntigravityProcessOutcome {
+                    exit_code: Some(0),
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    timed_out: false,
+                    overflowed: false,
+                    termination_confirmed: true,
+                    drain_completed: false,
+                }
+            },
+            || async { unreachable!() },
+        )
+        .await
+        .is_err());
+        assert!(!state.update_in_progress.load(Ordering::SeqCst));
+        assert!(state.exec_lock.try_write().is_ok());
+
+        // 8. Non-zero exit code & timeout -> error, no recheck, releases locks
+        assert!(update_antigravity_cli_internal(
+            Some(&fake_exe),
+            &state,
+            |_| async { Some("1.5.24".to_string()) },
+            |_| async {
+                AntigravityProcessOutcome {
+                    exit_code: Some(1),
+                    stdout: String::new(),
+                    stderr: "update failed".to_string(),
+                    timed_out: false,
+                    overflowed: false,
+                    termination_confirmed: true,
+                    drain_completed: true,
+                }
+            },
+            || async { unreachable!() },
+        )
+        .await
+        .is_err());
+        assert!(!state.update_in_progress.load(Ordering::SeqCst));
+        assert!(state.exec_lock.try_write().is_ok());
+
+        assert!(update_antigravity_cli_internal(
+            Some(&fake_exe),
+            &state,
+            |_| async { Some("1.5.24".to_string()) },
+            |_| async {
+                AntigravityProcessOutcome {
+                    exit_code: None,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    timed_out: true,
+                    overflowed: false,
+                    termination_confirmed: true,
+                    drain_completed: true,
+                }
+            },
+            || async { unreachable!() },
+        )
+        .await
+        .is_err());
+        assert!(!state.update_in_progress.load(Ordering::SeqCst));
+        assert!(state.exec_lock.try_write().is_ok());
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
     #[test]
     fn test_apply_windows_stored_credential_auth_status_mapping_cache_and_invalidation() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -9277,6 +9732,38 @@ Node.js (LTS)    OpenJS.NodeJS.LTS  24.17.0 winget
         assert!(!evaluate_npm_node_compatibility("not-a-version", Some(range)));
     }
 
+    #[test]
+    fn test_parse_npm_latest_metadata_formats() {
+        // Object format
+        let obj = parse_npm_latest_metadata(
+            r#"{"version":"11.13.0","engines":{"node":"^20.17.0 || >=22.9.0"}}"#,
+        )
+        .expect("object format should parse");
+        assert_eq!(obj.0, "11.13.0");
+        assert_eq!(obj.1.as_deref(), Some("^20.17.0 || >=22.9.0"));
+
+        // Single-element array format (npm v12+)
+        let arr = parse_npm_latest_metadata(
+            r#"[{"_id":"npm@12.2.3","version":"12.2.3","engines":{"node":"^22.22.2 || ^24.15.0 || >=26.0.0"}}]"#,
+        )
+        .expect("single-element array format should parse");
+        assert_eq!(arr.0, "12.2.3");
+        assert_eq!(arr.1.as_deref(), Some("^22.22.2 || ^24.15.0 || >=26.0.0"));
+
+        // Single-element array without engines.node
+        let arr_no_engines = parse_npm_latest_metadata(r#"[{"version":"12.2.3"}]"#)
+            .expect("single-element array without engines.node should parse");
+        assert_eq!(arr_no_engines.0, "12.2.3");
+        assert_eq!(arr_no_engines.1, None);
+
+        // Reject empty array, multi-item array, and non-object element array
+        assert!(parse_npm_latest_metadata("[]").is_err());
+        assert!(
+            parse_npm_latest_metadata(r#"[{"version":"12.2.2"},{"version":"12.2.3"}]"#).is_err()
+        );
+        assert!(parse_npm_latest_metadata(r#"["12.2.3"]"#).is_err());
+    }
+
     #[tokio::test]
     async fn test_check_npm_latest_status_matrix() {
         // 1. Node or npm missing
@@ -9354,6 +9841,43 @@ Node.js (LTS)    OpenJS.NodeJS.LTS  24.17.0 winget
         .await;
         assert_eq!(timed_out.status, NpmUpdateCheckStatus::CheckFailed);
         assert!(!timed_out.can_upgrade);
+
+        // 6. Array format (npm v12+) update available and compatible
+        let array_avail = check_npm_latest_status_with(
+            || async { mock_node_prereq(true, Some("26.14.0"), Some("12.2.0")) },
+            |_p, _args, _| async {
+                Ok(WingetCommandOutput {
+                    exit_code: Some(0),
+                    stdout: r#"[{"version":"12.2.3","engines":{"node":"^22.22.2 || ^24.15.0 || >=26.0.0"}}]"#.to_string(),
+                    stderr: String::new(),
+                    timed_out: false,
+                })
+            },
+        )
+        .await;
+        assert_eq!(array_avail.status, NpmUpdateCheckStatus::UpdateAvailable);
+        assert!(array_avail.can_upgrade);
+        assert_eq!(array_avail.latest_version.as_deref(), Some("12.2.3"));
+
+        // 7. Array format with missing engines.node -> fail closed (NodeIncompatible, can_upgrade = false)
+        let array_missing_engines = check_npm_latest_status_with(
+            || async { mock_node_prereq(true, Some("26.14.0"), Some("12.2.0")) },
+            |_p, _args, _| async {
+                Ok(WingetCommandOutput {
+                    exit_code: Some(0),
+                    stdout: r#"[{"version":"12.2.3"}]"#.to_string(),
+                    stderr: String::new(),
+                    timed_out: false,
+                })
+            },
+        )
+        .await;
+        assert_eq!(
+            array_missing_engines.status,
+            NpmUpdateCheckStatus::NodeIncompatible
+        );
+        assert!(!array_missing_engines.can_upgrade);
+        assert_eq!(array_missing_engines.required_node_engines, None);
     }
 
     #[tokio::test]

@@ -10592,6 +10592,11 @@ async fn check_antigravity_cli_latest_version(
 }
 
 #[tauri::command]
+async fn update_antigravity_cli() -> Result<cli_tools::AntigravityCliPreflightStatus, String> {
+    cli_tools::update_antigravity_cli().await
+}
+
+#[tauri::command]
 fn check_antigravity_stored_credential_presence() -> cli_tools::AntigravityStoredCredentialStatus {
     if cfg!(windows) {
         cli_tools::query_antigravity_stored_credential_presence()
@@ -13749,6 +13754,7 @@ pub fn run() {
             test_dsh_api_connection,
             get_antigravity_cli_status,
             check_antigravity_cli_latest_version,
+            update_antigravity_cli,
             check_antigravity_stored_credential_presence,
             open_node_download_page,
             check_node_winget_status,

@@ -214,6 +214,37 @@ export default function CliToolsCard() {
     if (!confirmTool) return;
     const { name, display_name, is_update, check_id } = confirmTool;
     setConfirmTool(null);
+    if (name === "antigravity_cli") {
+      const agyReqId = ++agyRequestSeqRef.current;
+      try {
+        setActionLoadingTool(name);
+        setError(null);
+        const updatedAgy = await invoke<AntigravityCliPreflightStatus>("update_antigravity_cli");
+        const agyStatusGen = updatedAgy?.status_generation ?? updatedAgy?.auth_generation ?? 0;
+        agyMinGenRef.current = Math.max(agyMinGenRef.current, updatedAgy?.auth_generation ?? 0);
+        agyMinStatusGenRef.current = Math.max(agyMinStatusGenRef.current, agyStatusGen);
+        if (agyReqId === agyRequestSeqRef.current) {
+          setAntigravityCliStatus(updatedAgy ?? null);
+        }
+        setSuccessMessage(`${display_name} updated successfully`);
+        setTimeout(() => setSuccessMessage(null), 3500);
+      } catch (e: unknown) {
+        setError(String(e));
+        try {
+          const refreshed = await invoke<AntigravityCliPreflightStatus>("get_antigravity_cli_status", {
+            refresh: true,
+          });
+          if (agyReqId === agyRequestSeqRef.current) {
+            setAntigravityCliStatus(refreshed ?? null);
+          }
+        } catch {
+          // ignore secondary refresh error
+        }
+      } finally {
+        setActionLoadingTool(null);
+      }
+      return;
+    }
     try {
       setActionLoadingTool(name);
       setError(null);
@@ -745,16 +776,19 @@ export default function CliToolsCard() {
               {antigravityCliStatus && (
                 <div
                   data-testid="cli-tool-row-antigravity_cli"
-              style={{
-                background: "#fff",
-                border: "1px solid #e1e4e8",
-                borderRadius: 6,
-                padding: "10px 14px",
-                display: "flex",
-                flexDirection: "column",
-                gap: 4,
-              }}
-            >
+                  style={{
+                    background: "#fff",
+                    border: "1px solid #e1e4e8",
+                    borderRadius: 6,
+                    padding: "10px 14px",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "flex-start",
+                    flexWrap: "wrap",
+                    gap: 12,
+                  }}
+                >
+                  <div style={{ display: "flex", flexDirection: "column", gap: 4, flex: 1, minWidth: 260 }}>
               {/* 1. Header row (matches Codex CLI) */}
               <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                 <span style={{ fontSize: 13, fontWeight: 700, color: "#1f2937" }}>
@@ -932,6 +966,38 @@ export default function CliToolsCard() {
                   ))}
                 </ul>
               )}
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    {antigravityCliStatus.installed && antigravityCliStatus.update_available ? (
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        style={{ fontSize: 11, padding: "4px 10px" }}
+                        data-testid="btn-update-antigravity_cli"
+                        onClick={() =>
+                          setConfirmTool({
+                            name: "antigravity_cli",
+                            display_name: "Antigravity CLI",
+                            package_name: "agy",
+                            is_preview: false,
+                            is_update: true,
+                            latest_version: antigravityCliStatus.latest_version ?? null,
+                            check_id: null,
+                          })
+                        }
+                        disabled={
+                          loading ||
+                          checkingUpdates ||
+                          actionLoadingTool !== null ||
+                          Boolean(antigravityCliStatus.outcome_unknown)
+                        }
+                      >
+                        {actionLoadingTool === "antigravity_cli"
+                          ? "..."
+                          : t("antigravity.cliToolUpdateBtn")}
+                      </button>
+                    ) : null}
+                  </div>
                 </div>
               )}
               {otherTools.map(renderCliToolItem)}

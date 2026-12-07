@@ -403,7 +403,7 @@ describe("CliToolsCard Component", () => {
       if (command === "recover_cli_tool_state") {
         return {
           ...dummyCliTools[0],
-          outcome_unknown: null,
+          outcome_unknown: null as string | null,
         };
       }
       return null;
@@ -918,6 +918,92 @@ describe("CliToolsCard Component", () => {
     });
   });
 
+  it("shows blue Update button on Antigravity CLI card when update_available is true, invokes update_antigravity_cli on confirm, and hides/disables appropriately", async () => {
+    const user = userEvent.setup();
+    let currentAgyStatus = {
+      is_dev_channel: true,
+      installed: true,
+      path: "C:\\Users\\Test\\AppData\\Local\\agy\\bin\\agy.exe",
+      sha256: "abc123",
+      installed_version: "1.5.24",
+      readiness: "available",
+      auth_status: "authenticated",
+      auth_check_supported: true,
+      auth_checked_at: "2026-12-07T00:00:00Z",
+      auth_generation: 1,
+      status_generation: 1,
+      latest_check_supported: true,
+      latest_version: "1.5.25",
+      update_available: true,
+      latest_checked_at: "2026-12-07T00:00:00Z",
+      latest_check_error: null,
+      outcome_unknown: null as string | null,
+      effective_home: "C:\\Users\\Test\\.gemini\\antigravity-cli",
+      status_checked_at: "2026-12-07T00:00:00Z",
+      can_launch_login: true,
+      reasons: [],
+      profile_retention_notice: "",
+    };
+
+    mockInvoke.mockImplementation(async (command: string) => {
+      if (command === "get_cli_tools_status") return dummyCliTools;
+      if (command === "get_cli_auth_status") return [];
+      if (command === "get_antigravity_cli_status") return currentAgyStatus;
+      if (command === "update_antigravity_cli") {
+        currentAgyStatus = {
+          ...currentAgyStatus,
+          installed_version: "1.5.25",
+          latest_version: "1.5.25",
+          update_available: false,
+          auth_generation: 2,
+          status_generation: 2,
+        };
+        return currentAgyStatus;
+      }
+      if (command === "get_node_prerequisites_status") return { node_installed: false, npm_installed: false };
+      if (command === "check_node_winget_status") return null;
+      if (command === "check_npm_latest_status") return null;
+      return null;
+    });
+
+    const { rerender } = render(<CliToolsCard />);
+    const updateBtn = await screen.findByTestId("btn-update-antigravity_cli");
+    expect(updateBtn).toHaveClass("btn-primary");
+    expect(updateBtn).not.toBeDisabled();
+
+    await user.click(updateBtn);
+    const modal = await screen.findByTestId("cli-confirm-modal");
+    expect(modal.textContent).toContain("agy@1.5.25");
+    await user.click(screen.getByTestId("cli-confirm-proceed"));
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("update_antigravity_cli");
+      expect(screen.getByTestId("install-status-antigravity_cli").textContent).toContain("1.5.25");
+      expect(screen.queryByTestId("btn-update-antigravity_cli")).not.toBeInTheDocument();
+    });
+
+    // When outcome_unknown is set and update_available is true, button must be disabled
+    currentAgyStatus = {
+      ...currentAgyStatus,
+      update_available: true,
+      outcome_unknown: "Process termination unconfirmed",
+    };
+    mockInvoke.mockClear();
+    rerender(<CliToolsCard key="outcome-unknown" />);
+    const disabledBtn = await screen.findByTestId("btn-update-antigravity_cli");
+    expect(disabledBtn).toBeDisabled();
+
+    // When installed is false, button must not be rendered
+    currentAgyStatus = {
+      ...currentAgyStatus,
+      installed: false,
+      outcome_unknown: null as string | null,
+    };
+    rerender(<CliToolsCard key="not-installed" />);
+    await screen.findByTestId("cli-tool-row-antigravity_cli");
+    expect(screen.queryByTestId("btn-update-antigravity_cli")).not.toBeInTheDocument();
+  });
+
   it("displays Antigravity CLI installed_version, falls back cleanly when null, and never shows Up-to-date when latest_check_supported is false", async () => {
     const user = userEvent.setup();
     let currentInstalledVersion: string | null = "1.5.22";
@@ -942,7 +1028,7 @@ describe("CliToolsCard Component", () => {
           update_available: false,
           latest_checked_at: null,
           latest_check_error: null,
-          outcome_unknown: null,
+          outcome_unknown: null as string | null,
           can_launch_login: true,
           reasons: [],
           profile_retention_notice: "History is stored in ~/.gemini/antigravity-cli.",
@@ -1021,7 +1107,7 @@ describe("CliToolsCard Component", () => {
           update_available: false,
           latest_checked_at: null,
           latest_check_error: null,
-          outcome_unknown: null,
+          outcome_unknown: null as string | null,
           can_launch_login: true,
           reasons: [],
           profile_retention_notice: "Antigravity CLI stores conversation history, cache, and logs in the standard user profile (~/.gemini/antigravity-cli) unless isolated profile separation is verified.",
@@ -1092,7 +1178,7 @@ describe("CliToolsCard Component", () => {
       update_available: false,
       latest_checked_at: null as string | null,
       latest_check_error: null as string | null,
-      outcome_unknown: null,
+      outcome_unknown: null as string | null,
       can_launch_login: true,
       reasons: [] as string[],
       profile_retention_notice: "legacy",

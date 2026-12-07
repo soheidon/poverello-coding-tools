@@ -1,3 +1,12 @@
+## v0.28.5 — 2026-12-07
+
+### Antigravity CLI In-App Update
+- Adds a card-level **Update** button (`btn-primary`) to the **Antigravity CLI** card when an update is available, aligned with Codex CLI and DeepSeek Harness.
+- Adds the `update_antigravity_cli` Tauri command to run `agy.exe update` with fixed-path validation, exclusive execution locking, pre-flight cache/generation verification, bounded output/timeout handling, and post-update status recheck.
+
+### Node.js & npm Environment
+- Fixes `npm@latest` update check failures (`npm metadata JSON is missing 'version'.`) when `npm view npm@latest --json` (e.g., npm v12+) returns a single-element JSON array instead of a top-level object, while preserving fail-closed rejection for malformed arrays and missing `engines.node`.
+
 ## v0.28.4 — 2026-12-05
 
 ### Antigravity CLI Support
