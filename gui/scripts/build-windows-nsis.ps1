@@ -388,7 +388,7 @@ if (-not $ReuseGeneratedBundle) {
       if ($canonicalOverlayPath) {
         $tauriArgs += @('--config', $canonicalOverlayPath)
       }
-      $tauriOutput = & npm $tauriArgs 2>&1
+      $tauriOutput = & npm @tauriArgs 2>&1
       $tauriExitCode = $LASTEXITCODE
     }
     finally {
