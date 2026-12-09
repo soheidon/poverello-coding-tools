@@ -1,3 +1,11 @@
+## v0.28.6 — 2026-12-09
+
+### Model Pricing & China Holiday Calendar
+- Adds the official 2027 Chinese public holidays (29 days) and make-up workdays (5 days) per the State Council notice (`国办发明电〔2026〕10号`, published 2026-11-05), resolving the December 2026 "2027 Chinese holiday data is not yet bundled" warning and enabling accurate DeepSeek peak/valley pricing for 2027.
+
+### CLI Tools Modularization
+- Refactors CLI settings into self-contained `gui/src/features/cli-tools/` and `gui/src-tauri/src/cli_tools/` modules with isolated `host.rs`, `client.ts`, and `i18n.ts` adapters, tool selection props (`enabledTools`, `showNodePrerequisites`), `REQUIRED_CLI_TOOLS_I18N_KEYS`, and `PORTING.md` for copy-based porting to other apps.
+
 ## v0.28.5 — 2026-12-07
 
 ### Antigravity CLI In-App Update
