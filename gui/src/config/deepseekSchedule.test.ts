@@ -8,7 +8,7 @@ import {
   BUNDLED_CHINA_HOLIDAYS,
   ChinaHolidayYearData,
 } from "./deepseekSchedule";
-import { CHINA_HOLIDAYS_2026 } from "./chinaHolidays";
+import { CHINA_HOLIDAYS_2026, CHINA_HOLIDAYS_2027 } from "./chinaHolidays";
 
 describe("deepseekSchedule weekend & peak-valley pricing", () => {
   it("computes Beijing date correctly across UTC midnight / day rollovers", () => {
@@ -123,7 +123,56 @@ describe("Chapter 5: Chinese holiday and make-up-workday pricing schedule (§18)
 
     // 2026 is present, 2027 is absent
     expect(BUNDLED_CHINA_HOLIDAYS[2026]).toBeDefined();
-    expect(BUNDLED_CHINA_HOLIDAYS[2027]).toBeUndefined();
+    expect(BUNDLED_CHINA_HOLIDAYS[2027]).toBeDefined();
+    expect(BUNDLED_CHINA_HOLIDAYS[2028]).toBeUndefined();
+  });
+
+  it("verifies complete 2027 dataset (all 29 holidays as full-day VALLEY and all 5 make-up workdays as PEAK)", () => {
+    const expectedHolidays2027 = [
+      "2027-01-01", "2027-01-02", "2027-01-03",
+      "2027-02-05", "2027-02-06", "2027-02-07", "2027-02-08", "2027-02-09",
+      "2027-02-10", "2027-02-11", "2027-02-12", "2027-02-13",
+      "2027-04-03", "2027-04-04", "2027-04-05",
+      "2027-05-01", "2027-05-02", "2027-05-03", "2027-05-04", "2027-05-05",
+      "2027-06-09",
+      "2027-09-15",
+      "2027-10-01", "2027-10-02", "2027-10-03", "2027-10-04", "2027-10-05", "2027-10-06", "2027-10-07",
+    ];
+    const expectedMakeupWorkdays2027 = [
+      "2027-01-31",
+      "2027-02-14",
+      "2027-05-08",
+      "2027-09-26",
+      "2027-10-09",
+    ];
+
+    const entries = Object.entries(CHINA_HOLIDAYS_2027.days);
+    const actualHolidays = entries.filter(([, isOff]) => isOff === true).map(([d]) => d).sort();
+    const actualMakeups = entries.filter(([, isOff]) => isOff === false).map(([d]) => d).sort();
+
+    expect(actualHolidays).toEqual(expectedHolidays2027);
+    expect(actualMakeups).toEqual(expectedMakeupWorkdays2027);
+    expect(entries).toHaveLength(34);
+
+    // Every single one of the 29 holidays (both weekday and weekend) must return true and all-day VALLEY
+    for (const dateStr of expectedHolidays2027) {
+      expect(getChinaHolidayOverride(dateStr)).toBe(true);
+      const peakWindowStatus = getDeepSeekPricingStatus(new Date(`${dateStr}T02:00:00Z`));
+      expect(peakWindowStatus.period.type).toBe("VALLEY");
+      expect(peakWindowStatus.period.startMinuteUTC).toBe(0);
+      expect(peakWindowStatus.period.endMinuteUTC).toBe(1440);
+    }
+
+    // Every single one of the 5 make-up workdays (Saturday/Sunday) must return false and PEAK during peak windows
+    for (const dateStr of expectedMakeupWorkdays2027) {
+      expect(getChinaHolidayOverride(dateStr)).toBe(false);
+      expect(getDeepSeekPricingStatus(new Date(`${dateStr}T02:00:00Z`)).period.type).toBe("PEAK");
+      expect(getDeepSeekPricingStatus(new Date(`${dateStr}T07:00:00Z`)).period.type).toBe("PEAK");
+      expect(getDeepSeekPricingStatus(new Date(`${dateStr}T05:00:00Z`)).period.type).toBe("VALLEY");
+    }
+
+    // Dec 9, 2026 with default bundled calendar must report current (no update_due warning)
+    expect(getChinaCalendarStatus(new Date(2026, 11, 9))).toEqual({ status: "current" });
   });
 
   it("verifies official 2026 sample entries (New Year, Spring Festival, Qingming, Labor Day, Dragon Boat, Mid-Autumn, National Day)", () => {
@@ -230,18 +279,18 @@ describe("Chapter 5: Chinese holiday and make-up-workday pricing schedule (§18)
     expect(sunStatus.period.endMinuteUTC).toBe(1440);
   });
 
-  it("retains documented fallback for dates without bundled year/data entry (e.g. 2027)", () => {
-    // 2027 has no bundled data. Must NOT silently treat dates as holidays.
-    // 2027-01-04 is Monday: peak at 02:00 UTC must be PEAK
-    const mon2027 = new Date("2027-01-04T02:00:00Z");
-    expect(getDeepSeekPricingStatus(mon2027).period.type).toBe("PEAK");
+  it("retains documented fallback for dates without bundled year/data entry (e.g. 2028)", () => {
+    // 2028 has no bundled data. Must NOT silently treat dates as holidays.
+    // 2028-01-03 is Monday: peak at 02:00 UTC must be PEAK
+    const mon2028 = new Date("2028-01-03T02:00:00Z");
+    expect(getDeepSeekPricingStatus(mon2028).period.type).toBe("PEAK");
 
-    // 2027-01-03 is Sunday: weekend all-day valley
-    const sun2027 = new Date("2027-01-03T02:00:00Z");
-    const sun2027Status = getDeepSeekPricingStatus(sun2027);
-    expect(sun2027Status.period.type).toBe("VALLEY");
-    expect(sun2027Status.period.startMinuteUTC).toBe(0);
-    expect(sun2027Status.period.endMinuteUTC).toBe(1440);
+    // 2028-01-02 is Sunday: weekend all-day valley
+    const sun2028 = new Date("2028-01-02T02:00:00Z");
+    const sun2028Status = getDeepSeekPricingStatus(sun2028);
+    expect(sun2028Status.period.type).toBe("VALLEY");
+    expect(sun2028Status.period.startMinuteUTC).toBe(0);
+    expect(sun2028Status.period.endMinuteUTC).toBe(1440);
   });
 
   it("maps UTC instants near midnight and year boundaries to correct Shanghai-local date", () => {

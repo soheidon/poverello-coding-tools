@@ -91,8 +91,70 @@ export const CHINA_HOLIDAYS_2026: ChinaHolidayYearData = {
   },
 };
 
+export const CHINA_HOLIDAYS_2027: ChinaHolidayYearData = {
+  provenance: {
+    year: 2027,
+    sourceName: "国务院办公厅",
+    officialNoticeTitle: "国务院办公厅关于2027年部分节假日安排的通知 (国办发明电〔2026〕10号)",
+    officialNoticeUrl: "https://www.gov.cn/zhengce/content/202611/content_7085101.htm",
+    officialNoticeDate: "2026-11-05",
+    verifiedAt: "2026-12-09",
+    datasetUrl: "https://www.forestry.gov.cn/lyj/1/szxx/20261105/695102.html",
+  },
+  days: {
+    // New Year (元旦): 2027-01-01 to 2027-01-03 off
+    "2027-01-01": true,
+    "2027-01-02": true,
+    "2027-01-03": true,
+
+    // Spring Festival (春节): 2027-01-31 make-up (Sunday); 2027-02-05 to 2027-02-13 off; 2027-02-14 make-up (Sunday)
+    "2027-01-31": false,
+    "2027-02-05": true,
+    "2027-02-06": true,
+    "2027-02-07": true,
+    "2027-02-08": true,
+    "2027-02-09": true,
+    "2027-02-10": true,
+    "2027-02-11": true,
+    "2027-02-12": true,
+    "2027-02-13": true,
+    "2027-02-14": false,
+
+    // Qingming (清明节): 2027-04-03 to 2027-04-05 off
+    "2027-04-03": true,
+    "2027-04-04": true,
+    "2027-04-05": true,
+
+    // Labor Day (劳动节): 2027-05-01 to 2027-05-05 off; 2027-05-08 make-up (Saturday)
+    "2027-05-01": true,
+    "2027-05-02": true,
+    "2027-05-03": true,
+    "2027-05-04": true,
+    "2027-05-05": true,
+    "2027-05-08": false,
+
+    // Dragon Boat (端午节): 2027-06-09 off
+    "2027-06-09": true,
+
+    // Mid-Autumn (中秋节): 2027-09-15 off
+    "2027-09-15": true,
+
+    // National Day (国庆节): 2027-09-26 make-up (Sunday); 2027-10-01 to 2027-10-07 off; 2027-10-09 make-up (Saturday)
+    "2027-09-26": false,
+    "2027-10-01": true,
+    "2027-10-02": true,
+    "2027-10-03": true,
+    "2027-10-04": true,
+    "2027-10-05": true,
+    "2027-10-06": true,
+    "2027-10-07": true,
+    "2027-10-09": false,
+  },
+};
+
 export const BUNDLED_CHINA_HOLIDAYS: Record<number, ChinaHolidayYearData> = {
   2026: CHINA_HOLIDAYS_2026,
+  2027: CHINA_HOLIDAYS_2027,
 };
 
 /**

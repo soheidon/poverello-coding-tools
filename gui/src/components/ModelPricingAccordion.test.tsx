@@ -354,6 +354,15 @@ describe("ModelPricingAccordion", () => {
       expect(screen.queryByTestId("deepseek-calendar-warning")).not.toBeInTheDocument();
     });
 
+    it("does not display calendar maintenance warning on Dec 9, 2026 when using default bundled calendar", () => {
+      render(
+        <ModelPricingAccordion
+          initialNow={new Date(2026, 11, 9, 12, 0, 0)}
+        />,
+      );
+      expect(screen.queryByTestId("deepseek-calendar-warning")).not.toBeInTheDocument();
+    });
+
     it("displays update_due warning only in the pricing section when December 1 arrives", () => {
       render(
         <ModelPricingAccordion
