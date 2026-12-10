@@ -5,7 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import OpenRouterModelSetCard from "./OpenRouterModelSetCard";
 import type { OpenRouterProfile, ProviderConfig } from "../types";
 
-vi.mock("./OpenRouterModelSelector", () => ({
+vi.mock("../features/gateway-api-settings/OpenRouterModelSelector", () => ({
   default: () => null,
 }));
 
