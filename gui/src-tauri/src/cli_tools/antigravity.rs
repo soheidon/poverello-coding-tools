@@ -235,6 +235,8 @@ pub fn default_antigravity_cli_exe_path() -> Option<PathBuf> {
 
 /// Resolve Antigravity CLI from its documented install location first, then
 /// from exact `agy.exe` entries in the current process PATH.
+pub(super) const ANTIGRAVITY_PATH_CANDIDATE_LIMIT: usize = 128;
+
 pub(super) fn resolve_antigravity_cli_exe_path() -> Option<PathBuf> {
     resolve_antigravity_cli_exe_path_from(
         default_antigravity_cli_exe_path().as_deref(),
@@ -250,7 +252,16 @@ pub(super) fn resolve_antigravity_cli_exe_path_from(
         return Some(path);
     }
 
-    for directory in std::env::split_paths(path_var?) {
+    for directory in std::env::split_paths(path_var?)
+        .take(ANTIGRAVITY_PATH_CANDIDATE_LIMIT)
+    {
+        #[cfg(windows)]
+        {
+            let raw = directory.as_os_str().to_string_lossy();
+            if raw.starts_with(r"\\") || raw.starts_with("//") {
+                continue;
+            }
+        }
         let candidate = directory.join("agy.exe");
         if let Ok(path) = validate_antigravity_cli_exe_path(Some(&candidate)) {
             return Some(path);

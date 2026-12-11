@@ -1507,15 +1507,26 @@ use super::types::*;
     fn test_antigravity_path_resolver_prefers_default_then_uses_path_candidates() {
         let temp = tempfile::tempdir().unwrap();
         let default_dir = temp.path().join("default").join("agy").join("bin");
+        let invalid_dir = temp.path().join("invalid-entry");
         let path_dir = temp.path().join("path-entry");
+        let later_path_dir = temp.path().join("later-path-entry");
         std::fs::create_dir_all(&default_dir).unwrap();
+        std::fs::create_dir_all(invalid_dir.join("agy.exe")).unwrap();
         std::fs::create_dir_all(&path_dir).unwrap();
+        std::fs::create_dir_all(&later_path_dir).unwrap();
         let default_exe = default_dir.join("agy.exe");
         let path_exe = path_dir.join("agy.exe");
+        let later_path_exe = later_path_dir.join("agy.exe");
         std::fs::write(&default_exe, b"default binary").unwrap();
         std::fs::write(&path_exe, b"PATH binary").unwrap();
+        std::fs::write(&later_path_exe, b"later PATH binary").unwrap();
 
-        let path_value = std::env::join_paths([path_dir.as_path()]).unwrap();
+        let path_value = std::env::join_paths([
+            invalid_dir.as_path(),
+            path_dir.as_path(),
+            later_path_dir.as_path(),
+        ])
+        .unwrap();
         let resolved = resolve_antigravity_cli_exe_path_from(
             Some(default_exe.as_path()),
             Some(path_value.as_os_str()),
@@ -1528,6 +1539,21 @@ use super::types::*;
             Some(path_value.as_os_str()),
         );
         assert_eq!(resolved.as_deref(), Some(path_exe.as_path()));
+
+        let beyond_limit_dir = temp.path().join("beyond-limit");
+        std::fs::create_dir_all(&beyond_limit_dir).unwrap();
+        let beyond_limit_exe = beyond_limit_dir.join("agy.exe");
+        std::fs::write(&beyond_limit_exe, b"beyond limit binary").unwrap();
+        let mut many_path_dirs = (0..ANTIGRAVITY_PATH_CANDIDATE_LIMIT)
+            .map(|index| temp.path().join(format!("missing-{index}")))
+            .collect::<Vec<_>>();
+        many_path_dirs.push(beyond_limit_dir);
+        let long_path_value = std::env::join_paths(&many_path_dirs).unwrap();
+        let resolved = resolve_antigravity_cli_exe_path_from(
+            None,
+            Some(long_path_value.as_os_str()),
+        );
+        assert_eq!(resolved, None);
     }
 
     #[test]
