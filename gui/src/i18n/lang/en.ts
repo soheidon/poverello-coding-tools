@@ -1403,6 +1403,8 @@ export const translations = {
   "cliTools.accountIdentity": "Account",
   "cliTools.effectiveCodexHome": "Effective Codex Home",
   "cliTools.defaultAntigravityHome": "Default Profile Path",
+  "cliTools.antigravityPathDefault": "Default installation path",
+  "cliTools.antigravityPathEnvironment": "PATH environment",
   "cliTools.antigravityAuthDetectionUnsupported": "Automatic detection unsupported",
   "cliTools.antigravityAuthDetectionUnsupportedHelp": "Opening the CLI lets you use it right away if you are already signed in. If not signed in, a sign-in step may be required.",
   "cliTools.antigravityStoredCredentialLabel": "Antigravity login information (Windows)",

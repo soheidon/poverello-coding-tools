@@ -1504,6 +1504,33 @@ use super::types::*;
     }
 
     #[test]
+    fn test_antigravity_path_resolver_prefers_default_then_uses_path_candidates() {
+        let temp = tempfile::tempdir().unwrap();
+        let default_dir = temp.path().join("default").join("agy").join("bin");
+        let path_dir = temp.path().join("path-entry");
+        std::fs::create_dir_all(&default_dir).unwrap();
+        std::fs::create_dir_all(&path_dir).unwrap();
+        let default_exe = default_dir.join("agy.exe");
+        let path_exe = path_dir.join("agy.exe");
+        std::fs::write(&default_exe, b"default binary").unwrap();
+        std::fs::write(&path_exe, b"PATH binary").unwrap();
+
+        let path_value = std::env::join_paths([path_dir.as_path()]).unwrap();
+        let resolved = resolve_antigravity_cli_exe_path_from(
+            Some(default_exe.as_path()),
+            Some(path_value.as_os_str()),
+        );
+        assert_eq!(resolved.as_deref(), Some(default_exe.as_path()));
+
+        std::fs::remove_file(&default_exe).unwrap();
+        let resolved = resolve_antigravity_cli_exe_path_from(
+            Some(default_exe.as_path()),
+            Some(path_value.as_os_str()),
+        );
+        assert_eq!(resolved.as_deref(), Some(path_exe.as_path()));
+    }
+
+    #[test]
     fn test_antigravity_cli_auth_launch_safety_and_temp_dir_lifecycle() {
         let temp = tempfile::tempdir().unwrap();
         let temp_root = temp.path().join("launch-temp");
@@ -2644,6 +2671,7 @@ use super::types::*;
                 installed: true,
                 install_supported: false,
                 path: Some(fake_exe.display().to_string()),
+                path_source: Some("path".to_string()),
                 sha256: Some("abc".to_string()),
                 installed_version: Some(installed_ver.to_string()),
                 readiness: "available".to_string(),
@@ -2937,6 +2965,7 @@ use super::types::*;
             installed,
             install_supported: cfg!(windows) && !installed,
             path: installed.then(|| missing_exe.display().to_string()),
+            path_source: None,
             sha256: None,
             installed_version: None,
             readiness: if installed {
@@ -3167,6 +3196,7 @@ use super::types::*;
             installed: true,
             install_supported: false,
             path: Some("C:\\agy\\agy.exe".to_string()),
+            path_source: Some("path".to_string()),
             sha256: None,
             installed_version: Some("1.5.24".to_string()),
             readiness: "available".to_string(),

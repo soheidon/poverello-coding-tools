@@ -1406,6 +1406,8 @@ export const translations: TranslationMap = {
   "cliTools.accountIdentity": "アカウント",
   "cliTools.effectiveCodexHome": "実効 Codex Home",
   "cliTools.defaultAntigravityHome": "既定の保存先",
+  "cliTools.antigravityPathDefault": "既定のインストール先",
+  "cliTools.antigravityPathEnvironment": "PATH環境変数",
   "cliTools.antigravityAuthDetectionUnsupported": "自動判定には未対応",
   "cliTools.antigravityAuthDetectionUnsupportedHelp": "CLIを開くと、ログイン済みの場合はそのまま利用できます。未認証の場合はログイン操作が必要になることがあります。",
   "cliTools.antigravityStoredCredentialLabel": "Antigravityログイン情報（Windows）",

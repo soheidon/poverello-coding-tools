@@ -36,6 +36,8 @@ export const REQUIRED_CLI_TOOLS_I18N_KEYS = [
   "cliTools.btnSafeRecheck",
   "cliTools.btnTestDshApi",
   "cliTools.defaultAntigravityHome",
+  "cliTools.antigravityPathDefault",
+  "cliTools.antigravityPathEnvironment",
   "cliTools.dshApiAuthError",
   "cliTools.dshApiAvailable",
   "cliTools.dshApiConnectionError",

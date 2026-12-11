@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -12,6 +13,8 @@ pub struct AntigravityCliPreflightStatus {
     #[serde(default)]
     pub install_supported: bool,
     pub path: Option<String>,
+    #[serde(default)]
+    pub path_source: Option<String>,
     pub sha256: Option<String>,
     #[serde(default)]
     pub installed_version: Option<String>,
@@ -230,6 +233,32 @@ pub fn default_antigravity_cli_exe_path() -> Option<PathBuf> {
         .map(|p| p.join("agy").join("bin").join("agy.exe"))
 }
 
+/// Resolve Antigravity CLI from its documented install location first, then
+/// from exact `agy.exe` entries in the current process PATH.
+pub(super) fn resolve_antigravity_cli_exe_path() -> Option<PathBuf> {
+    resolve_antigravity_cli_exe_path_from(
+        default_antigravity_cli_exe_path().as_deref(),
+        std::env::var_os("PATH").as_deref(),
+    )
+}
+
+pub(super) fn resolve_antigravity_cli_exe_path_from(
+    default_path: Option<&Path>,
+    path_var: Option<&OsStr>,
+) -> Option<PathBuf> {
+    if let Ok(path) = validate_antigravity_cli_exe_path(default_path) {
+        return Some(path);
+    }
+
+    for directory in std::env::split_paths(path_var?) {
+        let candidate = directory.join("agy.exe");
+        if let Ok(path) = validate_antigravity_cli_exe_path(Some(&candidate)) {
+            return Some(path);
+        }
+    }
+    None
+}
+
 pub(super) fn validate_antigravity_cli_exe_path(agy_path: Option<&Path>) -> Result<PathBuf, String> {
     #[cfg(windows)]
     use std::os::windows::fs::MetadataExt;
@@ -238,11 +267,11 @@ pub(super) fn validate_antigravity_cli_exe_path(agy_path: Option<&Path>) -> Resu
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
 
     let exe = agy_path.ok_or_else(|| {
-        "LOCALAPPDATA is not set; cannot resolve fixed agy.exe path.".to_string()
+        "agy.exe was not found at the default install path or in PATH.".to_string()
     })?;
 
     let meta = std::fs::symlink_metadata(exe)
-        .map_err(|_| "agy.exe not found at fixed installation path.".to_string())?;
+        .map_err(|_| "agy.exe was not found at the default install path or in PATH.".to_string())?;
 
     #[cfg(windows)]
     let is_reparse =
@@ -367,6 +396,7 @@ pub fn inspect_antigravity_cli_with_go_gate(
             installed: false,
             install_supported: false,
             path: None,
+            path_source: None,
             sha256: None,
             installed_version: None,
             readiness: "unavailable".to_string(),
@@ -396,6 +426,13 @@ pub fn inspect_antigravity_cli_with_go_gate(
     let mut reasons = Vec::new();
     let mut installed = false;
     let path_str = agy_path.map(|p| p.to_string_lossy().to_string());
+    let path_source = agy_path.map(|path| {
+        if default_antigravity_cli_exe_path().as_deref() == Some(path) {
+            "default".to_string()
+        } else {
+            "path".to_string()
+        }
+    });
     let mut sha256_hex = None;
 
     match validate_antigravity_cli_exe_path(agy_path) {
@@ -432,6 +469,7 @@ pub fn inspect_antigravity_cli_with_go_gate(
             && !installed
             && validate_antigravity_install_target(agy_path).is_ok(),
         path: path_str,
+        path_source,
         sha256: sha256_hex,
         installed_version: None,
         readiness,
@@ -1851,7 +1889,7 @@ where
 
 pub async fn check_antigravity_cli_latest_version() -> AntigravityCliPreflightStatus {
     let is_dev = true;
-    let exe_path = default_antigravity_cli_exe_path();
+    let exe_path = resolve_antigravity_cli_exe_path().or_else(default_antigravity_cli_exe_path);
     let home = std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from);
@@ -1902,7 +1940,7 @@ pub async fn check_antigravity_cli_latest_version() -> AntigravityCliPreflightSt
 
 pub async fn get_antigravity_cli_status(refresh: Option<bool>) -> AntigravityCliPreflightStatus {
     let is_dev = true;
-    let exe_path = default_antigravity_cli_exe_path();
+    let exe_path = resolve_antigravity_cli_exe_path().or_else(default_antigravity_cli_exe_path);
     let home = std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from);
@@ -2252,7 +2290,7 @@ where
 }
 
 pub async fn update_antigravity_cli() -> Result<AntigravityCliPreflightStatus, String> {
-    let exe_path = default_antigravity_cli_exe_path();
+    let exe_path = resolve_antigravity_cli_exe_path();
     update_antigravity_cli_internal(
         exe_path.as_deref(),
         &ANTIGRAVITY_CLI_AUTH_STATE,

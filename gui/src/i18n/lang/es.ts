@@ -1403,6 +1403,8 @@ export const translations: TranslationMap = {
   "cliTools.accountIdentity": "Identidad de cuenta",
   "cliTools.effectiveCodexHome": "Codex Home efectivo",
   "cliTools.defaultAntigravityHome": "Ruta de perfil predeterminada",
+  "cliTools.antigravityPathDefault": "Ruta de instalación predeterminada",
+  "cliTools.antigravityPathEnvironment": "Variable de entorno PATH",
   "cliTools.antigravityAuthDetectionUnsupported": "Detección automática no compatible",
   "cliTools.antigravityAuthDetectionUnsupportedHelp": "Al abrir la CLI, podrás usarla de inmediato si ya has iniciado sesión. Si no has iniciado sesión, puede ser necesario iniciar sesión.",
   "cliTools.antigravityStoredCredentialLabel": "Información de inicio de sesión de Antigravity (Windows)",

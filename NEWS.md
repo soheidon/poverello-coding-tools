@@ -5,6 +5,7 @@
 
 ### CLI Installation and Reliability
 - Adds a confirmed Windows installation flow for Antigravity CLI using Google's official installer and its fixed default installation path.
+- Resolves Antigravity CLI from that default path first, then falls back to `agy.exe` on the process PATH and displays the selected source.
 - Extends DeepSeek Harness CLI install and update operations to a bounded 10-minute timeout, shows indeterminate progress, preserves safe recheck for unknown outcomes, and reports the configured npm debug-log directory when available.
 
 ## v0.28.6 — 2026-12-09

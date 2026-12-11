@@ -993,6 +993,13 @@ export default function CliToolsCard({
                   style={{ fontSize: 11, color: "#57606a", fontFamily: "monospace", wordBreak: "break-all" }}
                   data-testid="antigravity-cli-path"
                 >
+                  {antigravityCliStatus.path_source && (
+                    <div style={{ fontFamily: "inherit", marginBottom: 2 }}>
+                      {t(antigravityCliStatus.path_source === "default"
+                        ? "cliTools.antigravityPathDefault"
+                        : "cliTools.antigravityPathEnvironment")}
+                    </div>
+                  )}
                   {antigravityCliStatus.path}
                 </div>
               )}

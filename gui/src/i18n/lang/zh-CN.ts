@@ -1403,6 +1403,8 @@ export const translations: TranslationMap = {
   "cliTools.accountIdentity": "账户身份",
   "cliTools.effectiveCodexHome": "生效 Codex Home",
   "cliTools.defaultAntigravityHome": "默认配置文件路径",
+  "cliTools.antigravityPathDefault": "默认安装路径",
+  "cliTools.antigravityPathEnvironment": "PATH 环境变量",
   "cliTools.antigravityAuthDetectionUnsupported": "不支持自动检测",
   "cliTools.antigravityAuthDetectionUnsupportedHelp": "打开 CLI 后，如果已登录即可直接使用；若未登录，可能需要执行登录操作。",
   "cliTools.antigravityStoredCredentialLabel": "Antigravity 登录信息（Windows）",

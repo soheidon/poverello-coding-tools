@@ -2145,7 +2145,7 @@ pub fn launch_cli_auth_with_resource_dir(
         "dsh" | "deepseek" => ("dsh", vec!["web"]),
         "antigravity_cli" => {
             let is_dev = true;
-            let exe_path = default_antigravity_cli_exe_path();
+            let exe_path = resolve_antigravity_cli_exe_path();
             return launch_antigravity_cli_auth_with_channel(exe_path.as_deref(), is_dev, None);
         }
         _ => return Err(format!("Unsupported tool for auth launch: {tool_name}")),

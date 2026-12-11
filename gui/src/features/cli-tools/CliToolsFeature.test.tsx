@@ -200,6 +200,7 @@ describe("features/cli-tools portability props", () => {
       installed: true,
       install_supported: false,
       installed_version: "1.0.0",
+      path_source: "path",
       reasons: [],
     };
     const client = makeMockClient(notInstalled, installed);
@@ -224,6 +225,7 @@ describe("features/cli-tools portability props", () => {
     fireEvent.click(screen.getByTestId("cli-confirm-proceed"));
     await waitFor(() => expect(client.installAntigravityCli).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(screen.queryByTestId("btn-install-antigravity_cli")).not.toBeInTheDocument());
+    expect(screen.getByText("cliTools.antigravityPathEnvironment")).toBeInTheDocument();
     expect(screen.getByTestId("install-status-antigravity_cli")).toHaveTextContent("cliToolInstalled");
   });
 });

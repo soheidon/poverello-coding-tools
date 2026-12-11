@@ -182,6 +182,7 @@ export interface AntigravityCliPreflightStatus {
   installed: boolean;
   install_supported?: boolean;
   path: string | null;
+  path_source?: "default" | "path" | null;
   sha256: string | null;
   installed_version?: string | null;
   readiness: string;
