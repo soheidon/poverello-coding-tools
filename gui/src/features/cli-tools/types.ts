@@ -180,6 +180,7 @@ export interface DshApiConnectionTestResult {
 export interface AntigravityCliPreflightStatus {
   is_dev_channel: boolean;
   installed: boolean;
+  install_supported?: boolean;
   path: string | null;
   sha256: string | null;
   installed_version?: string | null;

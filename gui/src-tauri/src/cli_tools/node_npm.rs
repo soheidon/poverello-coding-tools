@@ -364,6 +364,53 @@ pub async fn query_npm_global_prefix_validated(npm_path: &Path) -> Result<PathBu
     }
 }
 
+pub fn validate_npm_cache_dir(raw: &str) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("npm cache directory is empty.".to_string());
+    }
+    if trimmed.contains("${") || trimmed.contains('}') || trimmed.contains('%') {
+        return Err(
+            "npm cache directory contains an unexpanded environment variable.".to_string(),
+        );
+    }
+    let path = PathBuf::from(trimmed);
+    if !path.is_absolute() {
+        return Err("npm cache directory must be an absolute path.".to_string());
+    }
+    Ok(path)
+}
+
+pub async fn query_npm_cache_dir_validated(npm_path: &Path) -> Result<PathBuf, String> {
+    let runner = ProcessRunner::new();
+    let env_allowlist = get_npm_env_allowlist();
+    let res = runner
+        .run_with_stdin_in_environment(
+            &npm_path.to_string_lossy(),
+            &["config".to_string(), "get".to_string(), "cache".to_string()],
+            None,
+            None,
+            Duration::from_secs(5),
+            None,
+            &env_allowlist,
+        )
+        .await?;
+
+    if res.exit_code == Some(0) {
+        validate_npm_cache_dir(&res.stdout.text)
+    } else {
+        Err("npm config get cache failed.".to_string())
+    }
+}
+
+pub(super) fn npm_cache_logs_dir_from_result(cache_dir: Result<PathBuf, String>) -> Option<PathBuf> {
+    cache_dir.ok().map(|cache| cache.join("_logs"))
+}
+
+pub async fn query_npm_cache_logs_dir(npm_path: &Path) -> Option<PathBuf> {
+    npm_cache_logs_dir_from_result(query_npm_cache_dir_validated(npm_path).await)
+}
+
 pub async fn query_npm_global_prefix(npm_path: &Path) -> Option<PathBuf> {
     query_npm_global_prefix_validated(npm_path).await.ok()
 }

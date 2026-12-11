@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import {
   CliToolsSettingsPanel,
   type CliToolsClient,
@@ -15,7 +15,10 @@ vi.mock("../../i18n", () => ({
   }),
 }));
 
-function makeMockClient(): CliToolsClient {
+function makeMockClient(
+  agyStatusOverride?: AntigravityCliPreflightStatus,
+  installResult?: AntigravityCliPreflightStatus,
+): CliToolsClient {
   const nodeStatus: NodePrerequisiteStatus = {
     node_installed: true,
     node_version: "22.14.0",
@@ -60,9 +63,10 @@ function makeMockClient(): CliToolsClient {
       status: "not_installed",
     },
   ];
-  const agyStatus: AntigravityCliPreflightStatus = {
+  const agyStatus: AntigravityCliPreflightStatus = agyStatusOverride ?? {
     is_dev_channel: false,
     installed: true,
+    install_supported: false,
     path: "C:\\agy\\agy.exe",
     sha256: "abc",
     installed_version: "1.0.0",
@@ -90,6 +94,7 @@ function makeMockClient(): CliToolsClient {
     testDshApiConnection: vi.fn(),
     getAntigravityCliStatus: vi.fn().mockResolvedValue(agyStatus),
     checkAntigravityCliLatestVersion: vi.fn().mockResolvedValue(agyStatus),
+    installAntigravityCli: vi.fn().mockResolvedValue(installResult ?? agyStatus),
     updateAntigravityCli: vi.fn().mockResolvedValue(agyStatus),
   };
 }
@@ -122,6 +127,38 @@ describe("features/cli-tools portability props", () => {
     expect(client.getAntigravityCliStatus).not.toHaveBeenCalled();
   });
 
+  it("keeps DSH outcome unknown visible and blocks retry while allowing safe recheck", async () => {
+    const client = makeMockClient();
+    const base = (await client.getCliToolsStatus())!;
+    client.getCliToolsStatus = vi.fn().mockResolvedValue(base.map((tool) =>
+      tool.name === "dsh"
+        ? { ...tool, installed: false, status: "not_installed", outcome_unknown: "Installation process timed out after 600 seconds" }
+        : tool,
+    ));
+
+    render(<CliToolsSettingsPanel client={client} enabledTools={["dsh"]} showNodePrerequisites={false} />);
+
+    await waitFor(() => expect(screen.getByTestId("outcome-unknown-box-dsh")).toBeInTheDocument());
+    expect(screen.getByTestId("install-status-dsh")).toHaveTextContent("statusUnknownBadge");
+    expect(screen.getByTestId("btn-install-dsh")).toBeDisabled();
+    expect(screen.getByTestId("btn-recover-outcome-unknown-dsh")).toBeInTheDocument();
+  });
+
+  it("shows indeterminate progress while a DSH install is pending", async () => {
+    const client = makeMockClient();
+    let finishInstall!: () => void;
+    client.installCliTool = vi.fn().mockReturnValue(new Promise<void>((resolve) => { finishInstall = resolve; }));
+
+    render(<CliToolsSettingsPanel client={client} enabledTools={["dsh"]} showNodePrerequisites={false} />);
+    await waitFor(() => expect(screen.getByTestId("btn-install-dsh")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("btn-install-dsh"));
+    fireEvent.click(screen.getByTestId("cli-confirm-proceed"));
+
+    expect(await screen.findByTestId("dsh-operation-progress")).toHaveTextContent("dshOperationInProgress");
+    expect(screen.getByTestId("btn-install-dsh")).toBeDisabled();
+    finishInstall();
+  });
+
   it("suppresses NodePrerequisitesCard and npm tool fetches when showNodePrerequisites=false and only antigravity is enabled", async () => {
     const client = makeMockClient();
 
@@ -143,5 +180,50 @@ describe("features/cli-tools portability props", () => {
     expect(client.getCliToolsStatus).not.toHaveBeenCalled();
     expect(client.getCliAuthStatus).not.toHaveBeenCalled();
     expect(client.getAntigravityCliStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it("installs Antigravity CLI only after confirmation and refreshes installed status", async () => {
+    const notInstalled: AntigravityCliPreflightStatus = {
+      is_dev_channel: true,
+      installed: false,
+      install_supported: true,
+      path: "C:\\Users\\test\\AppData\\Local\\agy\\bin\\agy.exe",
+      sha256: null,
+      readiness: "unavailable",
+      auth_status: "unknown",
+      can_launch_login: false,
+      reasons: ["agy.exe not found at fixed installation path."],
+      profile_retention_notice: "",
+    };
+    const installed: AntigravityCliPreflightStatus = {
+      ...notInstalled,
+      installed: true,
+      install_supported: false,
+      installed_version: "1.0.0",
+      reasons: [],
+    };
+    const client = makeMockClient(notInstalled, installed);
+
+    render(
+      <CliToolsSettingsPanel
+        client={client}
+        enabledTools={["antigravity"]}
+        showNodePrerequisites={false}
+      />,
+    );
+
+    fireEvent.click(await screen.findByTestId("btn-install-antigravity_cli"));
+    expect(screen.getByTestId("cli-confirm-modal")).toBeInTheDocument();
+    expect(screen.getByText("cliTools.antigravityInstallConfirm")).toBeInTheDocument();
+    expect(client.installAntigravityCli).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId("cli-confirm-cancel"));
+    expect(client.installAntigravityCli).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId("btn-install-antigravity_cli"));
+    fireEvent.click(screen.getByTestId("cli-confirm-proceed"));
+    await waitFor(() => expect(client.installAntigravityCli).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByTestId("btn-install-antigravity_cli")).not.toBeInTheDocument());
+    expect(screen.getByTestId("install-status-antigravity_cli")).toHaveTextContent("cliToolInstalled");
   });
 });

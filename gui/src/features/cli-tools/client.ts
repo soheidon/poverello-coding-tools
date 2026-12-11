@@ -35,6 +35,7 @@ export interface CliToolsClient {
 
   getAntigravityCliStatus(refresh: boolean): Promise<AntigravityCliPreflightStatus>;
   checkAntigravityCliLatestVersion(): Promise<AntigravityCliPreflightStatus>;
+  installAntigravityCli(): Promise<AntigravityCliPreflightStatus>;
   updateAntigravityCli(): Promise<AntigravityCliPreflightStatus>;
 }
 
@@ -64,5 +65,7 @@ export const tauriCliToolsClient: CliToolsClient = {
     invoke<AntigravityCliPreflightStatus>("get_antigravity_cli_status", { refresh }),
   checkAntigravityCliLatestVersion: () =>
     invoke<AntigravityCliPreflightStatus>("check_antigravity_cli_latest_version"),
+  installAntigravityCli: () =>
+    invoke<AntigravityCliPreflightStatus>("install_antigravity_cli"),
   updateAntigravityCli: () => invoke<AntigravityCliPreflightStatus>("update_antigravity_cli"),
 };

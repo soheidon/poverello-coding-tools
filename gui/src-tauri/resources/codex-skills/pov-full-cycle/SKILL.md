@@ -13,7 +13,7 @@ description: 計画作成、計画レビュー、実装・テスト、実装レ�
 - **Planner (計画作成担当)**: 指定された正本計画書（`.plan/<name>.md` 等）に初期計画を作成する。
 - **Reviewer (検査担当)**: 計画書および実装差分を完全な読み取り専用（Read-Only）として検査し、合否判定（`APPROVED` / `REQUEST_CHANGES`）と指摘のみを返す。**Reviewer 自身が計画書やコードを直接編集・修正・承認改ざんすることは厳格に禁止される**。
 - **Reviser / Implementer**: 計画の修正および実装・是正を担当し、修正後に再度 Reviewer の検査を仰ぐ。
-- **Role assignmentの実行**: `resolve` が確認する `CODEX_HOME/pov-review-settings.json` のCodex Planner/Reviser割当を使う。設定が未設定・不正・競合中なら停止し、旧mirror roleや別surfaceへfallbackしない。Reviewer設定は既存のglobal reviewer設定から独立して解決する。
+- **Role assignmentの実行**: `resolve` が確認する `CODEX_HOME/pov-review-settings.json` の `workflow_role_assignments.codex` にあるCodex Planner/Reviser割当を使う。設定が未設定・不正・競合中なら停止し、旧mirror roleや別surfaceへfallbackしない。`.active-plan.json` の旧 `role_assignments` / `project_roles` は移行専用で、Workflow実行時に参照しない。Reviewer設定は既存のglobal reviewer設定から独立して解決する。
 - review/correction cycleは最大3回とし、上限到達時は未解決事項、試行回数、停止理由を報告して停止する。
 
 ## 共通契約

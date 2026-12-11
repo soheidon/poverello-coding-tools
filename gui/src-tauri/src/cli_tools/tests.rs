@@ -1303,6 +1303,46 @@ use super::types::*;
         assert_eq!(validated, uncreated_custom);
     }
 
+    #[test]
+    fn test_dsh_install_timeout_and_diagnostic_are_truthful_and_bounded() {
+        assert_eq!(cli_operation_timeout("dsh"), Duration::from_secs(600));
+        assert_eq!(cli_operation_timeout("codex"), Duration::from_secs(120));
+        let with_logs = format_cli_timeout_message(
+            "Installation",
+            "dsh",
+            cli_operation_timeout("dsh"),
+            Some(Path::new(r"C:\Users\test\npm-cache\_logs")),
+        );
+        assert!(with_logs.contains("600 seconds"));
+        assert!(with_logs.contains(r"C:\Users\test\npm-cache\_logs"));
+        let without_logs = format_cli_timeout_message(
+            "Update",
+            "dsh",
+            cli_operation_timeout("dsh"),
+            None,
+        );
+        assert!(without_logs.contains("Outcome unknown"));
+        assert!(without_logs.contains("location is unavailable"));
+        assert!(!without_logs.contains("120 seconds"));
+    }
+
+    #[test]
+    fn test_validate_npm_cache_dir_requires_expanded_absolute_path() {
+        assert!(validate_npm_cache_dir("").is_err());
+        assert!(validate_npm_cache_dir(r"%APPDATA%\npm-cache").is_err());
+        assert!(validate_npm_cache_dir("relative/cache").is_err());
+        let temp = tempfile::tempdir().unwrap();
+        assert_eq!(
+            validate_npm_cache_dir(&temp.path().to_string_lossy()).unwrap(),
+            temp.path()
+        );
+        assert_eq!(
+            npm_cache_logs_dir_from_result(Ok(temp.path().to_path_buf())),
+            Some(temp.path().join("_logs"))
+        );
+        assert_eq!(npm_cache_logs_dir_from_result(Err("query failed".into())), None);
+    }
+
     #[cfg(windows)]
     #[tokio::test]
     async fn test_query_npm_global_prefix_receives_appdata_and_respects_uncreated_custom_prefix() {
@@ -2602,6 +2642,7 @@ use super::types::*;
             AntigravityCliPreflightStatus {
                 is_dev_channel: true,
                 installed: true,
+                install_supported: false,
                 path: Some(fake_exe.display().to_string()),
                 sha256: Some("abc".to_string()),
                 installed_version: Some(installed_ver.to_string()),
@@ -2883,6 +2924,225 @@ use super::types::*;
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
+    #[tokio::test]
+    async fn test_antigravity_cli_install_is_bounded_serialized_and_rechecks_fixed_path() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let missing_exe = temp_dir.path().join("agy.exe");
+        assert_eq!(
+            inspect_antigravity_cli_at(Some(&missing_exe), None, true).install_supported,
+            cfg!(windows)
+        );
+        let make_status = |installed: bool| AntigravityCliPreflightStatus {
+            is_dev_channel: true,
+            installed,
+            install_supported: cfg!(windows) && !installed,
+            path: installed.then(|| missing_exe.display().to_string()),
+            sha256: None,
+            installed_version: None,
+            readiness: if installed {
+                "available"
+            } else {
+                "unavailable"
+            }
+            .to_string(),
+            auth_status: "unknown".to_string(),
+            auth_check_supported: false,
+            auth_checked_at: None,
+            auth_generation: 1,
+            status_generation: 1,
+            latest_check_supported: false,
+            latest_version: None,
+            update_available: false,
+            latest_checked_at: None,
+            latest_check_error: None,
+            outcome_unknown: None,
+            effective_home: None,
+            status_checked_at: None,
+            can_launch_login: false,
+            reasons: Vec::new(),
+            profile_retention_notice: String::new(),
+        };
+
+        let state = AntigravityAuthState::new();
+        let install_calls = AtomicUsize::new(0);
+        let recheck_calls = AtomicUsize::new(0);
+        let installed = install_antigravity_cli_internal(
+            Some(&missing_exe),
+            true,
+            true,
+            &state,
+            || async {
+                install_calls.fetch_add(1, Ordering::SeqCst);
+                std::fs::write(&missing_exe, b"installed test executable").unwrap();
+                AntigravityProcessOutcome {
+                    exit_code: Some(0),
+                    stdout: "secret installer output".to_string(),
+                    stderr: String::new(),
+                    timed_out: false,
+                    overflowed: false,
+                    termination_confirmed: true,
+                    drain_completed: true,
+                }
+            },
+            || async {
+                let attempt = recheck_calls.fetch_add(1, Ordering::SeqCst);
+                assert!(!state.update_in_progress.load(Ordering::SeqCst));
+                assert!(state.exec_lock.try_write().is_ok());
+                make_status(attempt >= 1)
+            },
+            Duration::ZERO,
+        )
+        .await
+        .expect("installed executable should be confirmed");
+        assert!(installed.installed);
+        assert_eq!(install_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(recheck_calls.load(Ordering::SeqCst), 2);
+
+        let state = AntigravityAuthState::new();
+        assert!(install_antigravity_cli_internal(
+            Some(&missing_exe),
+            true,
+            true,
+            &state,
+            || async { unreachable!("existing install target must not launch") },
+            || async { unreachable!("existing install target must not recheck") },
+            Duration::ZERO,
+        )
+        .await
+        .unwrap_err()
+        .contains("already present"));
+        std::fs::remove_file(&missing_exe).unwrap();
+
+        let non_file_target = temp_dir.path().join("agy-target-directory");
+        std::fs::create_dir(&non_file_target).unwrap();
+        assert!(!inspect_antigravity_cli_at(Some(&non_file_target), None, true).install_supported);
+        let state = AntigravityAuthState::new();
+        assert!(install_antigravity_cli_internal(
+            Some(&non_file_target),
+            true,
+            true,
+            &state,
+            || async { unreachable!("non-file target must not launch") },
+            || async { unreachable!("non-file target must not recheck") },
+            Duration::ZERO,
+        )
+        .await
+        .unwrap_err()
+        .contains("not a regular file"));
+
+        let state = AntigravityAuthState::new();
+        state.update_in_progress.store(true, Ordering::SeqCst);
+        assert!(install_antigravity_cli_internal(
+            Some(&missing_exe),
+            true,
+            true,
+            &state,
+            || async { unreachable!("busy install must not launch") },
+            || async { unreachable!("busy install must not recheck") },
+            Duration::ZERO,
+        )
+        .await
+        .is_err());
+        state.update_in_progress.store(false, Ordering::SeqCst);
+
+        let state = AntigravityAuthState::new();
+        let read_guard = state.exec_lock.read().await;
+        assert!(install_antigravity_cli_internal(
+            Some(&missing_exe),
+            true,
+            true,
+            &state,
+            || async { unreachable!("busy CLI lock must not launch") },
+            || async { unreachable!("busy CLI lock must not recheck") },
+            Duration::ZERO,
+        )
+        .await
+        .is_err());
+        assert!(!state.update_in_progress.load(Ordering::SeqCst));
+        drop(read_guard);
+
+        let state = AntigravityAuthState::new();
+        let err = install_antigravity_cli_internal(
+            Some(&missing_exe),
+            true,
+            true,
+            &state,
+            || async {
+                AntigravityProcessOutcome {
+                    exit_code: Some(1),
+                    stdout: "secret installer output".to_string(),
+                    stderr: "secret error output".to_string(),
+                    timed_out: false,
+                    overflowed: false,
+                    termination_confirmed: true,
+                    drain_completed: true,
+                }
+            },
+            || async { panic!("failed installation must not be rechecked") },
+            Duration::ZERO,
+        )
+        .await
+        .unwrap_err();
+        assert!(!err.contains("secret"));
+        assert!(!state.update_in_progress.load(Ordering::SeqCst));
+
+        let state = AntigravityAuthState::new();
+        let err = install_antigravity_cli_internal(
+            Some(&missing_exe),
+            true,
+            true,
+            &state,
+            || async {
+                AntigravityProcessOutcome {
+                    exit_code: None,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    timed_out: true,
+                    overflowed: false,
+                    termination_confirmed: true,
+                    drain_completed: true,
+                }
+            },
+            || async { panic!("timed out installation must not be rechecked") },
+            Duration::ZERO,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("unknown"));
+        assert!(!state.update_in_progress.load(Ordering::SeqCst));
+
+        let state = AntigravityAuthState::new();
+        let recheck_calls = AtomicUsize::new(0);
+        let err = install_antigravity_cli_internal(
+            Some(&missing_exe),
+            true,
+            true,
+            &state,
+            || async {
+                AntigravityProcessOutcome {
+                    exit_code: Some(0),
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    timed_out: false,
+                    overflowed: false,
+                    termination_confirmed: true,
+                    drain_completed: true,
+                }
+            },
+            || async {
+                recheck_calls.fetch_add(1, Ordering::SeqCst);
+                make_status(false)
+            },
+            Duration::ZERO,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("not found at the fixed installation path"));
+        assert_eq!(
+            recheck_calls.load(Ordering::SeqCst),
+            ANTIGRAVITY_CLI_INSTALL_RECHECK_ATTEMPTS
+        );
+    }
     #[test]
     fn test_apply_windows_stored_credential_auth_status_mapping_cache_and_invalidation() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -2905,6 +3165,7 @@ use super::types::*;
         let mut status = AntigravityCliPreflightStatus {
             is_dev_channel: true,
             installed: true,
+            install_supported: false,
             path: Some("C:\\agy\\agy.exe".to_string()),
             sha256: None,
             installed_version: Some("1.5.24".to_string()),

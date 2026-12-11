@@ -12,7 +12,7 @@ description: 計画作成と独立計画レビュー専用のCodex Skill。承�
      本Skill同梱の `scripts/plan_cas_helper.py` を用いて対象プランを解決する（Tauri IPC や MCP は必須としない）。
      - ユーザーが明示的なプランパスを指定した場合は `python "<skill_dir>/scripts/plan_cas_helper.py" resolve --surface codex --plan "<explicit_path>"` を実行する。
      - 明示指定がない場合は `python "<skill_dir>/scripts/plan_cas_helper.py" resolve --surface codex` を実行し、カレントGitリポジトリの `.plan/.active-plan.json`（`surfaces.codex.active_plan_path`）を候補として取得したうえで、必ず Poverello 正本レジストリ（`%APPDATA%\Poverello\project-registry.json`、または隔離検証時の `POVERELLO_REGISTRY_PATH`）と照合する。
-     - `plan_cas_helper.py` は、(a) 明示パスとレジストリ登録値の一致、(b) `.active-plan.json` ミラーとレジストリ登録値の一致、(c) `surfaces.codex` が明示解除（`null`）されていないこと、(d) リポジトリ境界・`.md`拡張子・symlink/reparse point 不在、(e) アプリと同じ規則で解決したCodex homeの `pov-review-settings.json` にある `workflow_role_assignments.codex` のPlanner/Reviser割当（`codex_session` / `codex`）を検証する。`CODEX_HOME` が空ならWindowsは `%USERPROFILE%\.codex`、それ以外は `$HOME/.codex` を使う。ミラー内の旧role fieldsは実行時の正本として使わない。
+     - `plan_cas_helper.py` は、(a) 明示パスとレジストリ登録値の一致、(b) `.active-plan.json` ミラーとレジストリ登録値の一致、(c) `surfaces.codex` が明示解除（`null`）されていないこと、(d) リポジトリ境界・`.md`拡張子・symlink/reparse point 不在、(e) アプリと同じ規則で解決したCodex homeの `pov-review-settings.json` にある `workflow_role_assignments.codex` のPlanner/Reviser割当（`codex_session` / `codex`）を検証する。`CODEX_HOME` が空ならWindowsは `%USERPROFILE%\.codex`、それ以外は `$HOME/.codex` を使う。`.active-plan.json` の旧 `role_assignments` / `project_roles` は移行専用で、Workflow実行時に参照しない。
   2. **未解決時の安全な停止 (Fail Closed)**:
      レジストリが読めない、リポジトリ未登録、明示パスやミラーがレジストリと不一致、複数候補、symlink/reparse point によるリポジトリ外参照、または解除済み surface の場合は、別プロジェクトや旧slotへフォールバックせず、`BLOCKED` メッセージを出力して即座に停止する。
 - **Planner (計画作成担当)**: 指定された正本計画書（`.plan/<name>.md` 等）に初期計画を作成する。

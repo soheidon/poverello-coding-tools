@@ -10,7 +10,7 @@
 > **v0.27.3**: Adds independent project-plan slots to Antigravity and Codex Autocode: each surface has one permanent primary slot and can add one optional secondary slot. Selecting an existing `.md` plan associates it with its enclosing Git repository; the two surfaces retain independent selections. The plan-folder setting is only the file picker's starting-directory preference when no plan is active, not a selection boundary or project root. Removing the optional slot clears only Poverello's association and does not delete files.
 > **v0.28.0**: Makes primary and secondary project-plan slots equally selectable and adds per-project Antigravity AgentOpt controls, direct FAST / BALANCED / STRICT presets, and a Custom settings editor. The managed `pov-direct.md` Rule can be installed or repaired from Settings. Adds GPT-6.2 Sol as a Codex CLI Reviewer and GPT-6.2 Sol / Sol Pro / Astra / Astra Pro to the OpenRouter catalog. Stable Windows builds support signed updates from GitHub Releases through Settings > General > Application Updates; development builds do not use the updater.
 
-> **v0.28.2:** Stores one plan path per repository and Autocode surface, resolves the repository from the selected Markdown plan, supports explicit row replacement/addition/removal, and keeps Planner/Reviser assignments shared per surface. No active-project or priority selection is used.
+> **v0.28.7:** Modularizes Gateway API settings for copy-based porting, adds confirmed Windows installation for Antigravity CLI, and improves DeepSeek Harness CLI installation/update reliability with a bounded 10-minute timeout and npm log-location diagnostics.
 
 ## Overview
 

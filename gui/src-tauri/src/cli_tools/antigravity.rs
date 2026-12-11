@@ -9,6 +9,8 @@ use super::types::*;
 pub struct AntigravityCliPreflightStatus {
     pub is_dev_channel: bool,
     pub installed: bool,
+    #[serde(default)]
+    pub install_supported: bool,
     pub path: Option<String>,
     pub sha256: Option<String>,
     #[serde(default)]
@@ -232,6 +234,7 @@ pub(super) fn validate_antigravity_cli_exe_path(agy_path: Option<&Path>) -> Resu
     #[cfg(windows)]
     use std::os::windows::fs::MetadataExt;
 
+    #[cfg(windows)]
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
 
     let exe = agy_path.ok_or_else(|| {
@@ -362,6 +365,7 @@ pub fn inspect_antigravity_cli_with_go_gate(
         return AntigravityCliPreflightStatus {
             is_dev_channel: false,
             installed: false,
+            install_supported: false,
             path: None,
             sha256: None,
             installed_version: None,
@@ -423,6 +427,10 @@ pub fn inspect_antigravity_cli_with_go_gate(
     AntigravityCliPreflightStatus {
         is_dev_channel: true,
         installed,
+        install_supported: cfg!(windows)
+            && is_dev_channel
+            && !installed
+            && validate_antigravity_install_target(agy_path).is_ok(),
         path: path_str,
         sha256: sha256_hex,
         installed_version: None,
@@ -1956,6 +1964,204 @@ impl Drop for AntigravityUpdateFlagGuard<'_> {
     }
 }
 
+pub const ANTIGRAVITY_CLI_INSTALLER_URL: &str = "https://antigravity.google/cli/install.ps1";
+pub const ANTIGRAVITY_CLI_INSTALL_TIMEOUT: Duration = Duration::from_secs(600);
+pub const ANTIGRAVITY_CLI_INSTALL_RECHECK_ATTEMPTS: usize = 15;
+pub const ANTIGRAVITY_CLI_INSTALL_OUTPUT_LIMIT: usize = 1024 * 1024;
+
+fn validate_antigravity_install_target(agy_path: Option<&Path>) -> Result<(), String> {
+    #[cfg(windows)]
+    use std::os::windows::fs::MetadataExt;
+
+    #[cfg(windows)]
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    let exe = agy_path
+        .ok_or_else(|| "LOCALAPPDATA is not set; cannot resolve fixed agy.exe path.".to_string())?;
+    match std::fs::symlink_metadata(exe) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err("Unable to inspect the fixed Antigravity CLI installation path.".to_string()),
+        Ok(meta) => {
+            #[cfg(windows)]
+            let is_reparse = meta.file_type().is_symlink()
+                || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+            #[cfg(not(windows))]
+            let is_reparse = meta.file_type().is_symlink();
+            if is_reparse {
+                return Err(
+                    "The fixed Antigravity CLI installation path is a symbolic link or reparse point."
+                        .to_string(),
+                );
+            }
+            if meta.is_file() {
+                Err(
+                    "Antigravity CLI is already present at the fixed installation path."
+                        .to_string(),
+                )
+            } else {
+                Err(
+                    "The fixed Antigravity CLI installation path is not a regular file."
+                        .to_string(),
+                )
+            }
+        }
+    }
+}
+
+pub async fn install_antigravity_cli_internal<F, Fut, FR, FutR>(
+    agy_path: Option<&Path>,
+    is_dev_channel: bool,
+    is_windows: bool,
+    state: &AntigravityAuthState,
+    installer_fn: F,
+    mut recheck_fn: FR,
+    recheck_delay: Duration,
+) -> Result<AntigravityCliPreflightStatus, String>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = AntigravityProcessOutcome>,
+    FR: FnMut() -> FutR,
+    FutR: std::future::Future<Output = AntigravityCliPreflightStatus>,
+{
+    if !is_dev_channel {
+        return Err("Antigravity CLI installation is restricted to dev builds.".to_string());
+    }
+    if !is_windows {
+        return Err("Antigravity CLI installation is supported only on Windows.".to_string());
+    }
+    if state.unconfirmed_processes() > 0 {
+        return Err("A previous Antigravity CLI process termination is unconfirmed.".to_string());
+    }
+    if state
+        .update_in_progress
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("Another Antigravity CLI operation is already in progress.".to_string());
+    }
+    let flag_guard = AntigravityUpdateFlagGuard(&state.update_in_progress);
+    let Ok(exec_write_guard) = state.exec_lock.try_write() else {
+        return Err("Antigravity CLI is currently busy; try again shortly.".to_string());
+    };
+    validate_antigravity_install_target(agy_path)?;
+
+    let outcome = installer_fn().await;
+    let AntigravityProcessOutcome {
+        exit_code,
+        stdout,
+        stderr,
+        timed_out,
+        overflowed,
+        termination_confirmed,
+        drain_completed,
+    } = outcome;
+    // Installer output may contain sensitive data. Keep it only in the bounded process
+    // runner and discard it immediately; never include it in errors or logs.
+    drop(stdout);
+    drop(stderr);
+
+    if !termination_confirmed {
+        state.record_unconfirmed_process();
+        return Err("Could not confirm Antigravity CLI installer process termination; installation result is unknown.".to_string());
+    }
+    if timed_out {
+        return Err(
+            "Antigravity CLI installation timed out; installation result is unknown.".to_string(),
+        );
+    }
+    if overflowed {
+        return Err("Antigravity CLI installer output exceeded the safety limit; installation result is unknown.".to_string());
+    }
+    if !drain_completed {
+        return Err("Could not confirm Antigravity CLI installer output handling; installation result is unknown.".to_string());
+    }
+    if exit_code != Some(0) {
+        return Err(format!(
+            "Antigravity CLI installer failed (exit code {exit_code:?})."
+        ));
+    }
+
+    state.invalidate();
+    drop(exec_write_guard);
+    drop(flag_guard);
+
+    for attempt in 0..ANTIGRAVITY_CLI_INSTALL_RECHECK_ATTEMPTS {
+        let status = recheck_fn().await;
+        if status.installed {
+            return Ok(status);
+        }
+        if attempt + 1 < ANTIGRAVITY_CLI_INSTALL_RECHECK_ATTEMPTS {
+            tokio::time::sleep(recheck_delay).await;
+        }
+    }
+
+    Err("The installer exited successfully, but agy.exe was not found at the fixed installation path after rechecking.".to_string())
+}
+
+#[cfg(windows)]
+fn default_windows_powershell_path() -> Result<PathBuf, String> {
+    let root = std::env::var_os("SystemRoot").ok_or_else(|| {
+        "SystemRoot is not set; Windows PowerShell cannot be located.".to_string()
+    })?;
+    let path = PathBuf::from(root)
+        .join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe");
+    if !path.is_file() {
+        return Err("Windows PowerShell was not found at its standard system path.".to_string());
+    }
+    Ok(path)
+}
+
+pub async fn install_antigravity_cli() -> Result<AntigravityCliPreflightStatus, String> {
+    #[cfg(not(windows))]
+    {
+        return Err("Antigravity CLI installation is supported only on Windows.".to_string());
+    }
+
+    #[cfg(windows)]
+    {
+        let agy_path = default_antigravity_cli_exe_path();
+        let powershell = default_windows_powershell_path()?;
+        install_antigravity_cli_internal(
+            agy_path.as_deref(),
+            true,
+            true,
+            &ANTIGRAVITY_CLI_AUTH_STATE,
+            move || async move {
+                tokio::task::spawn_blocking(move || {
+                    let installer_command = format!("irm {ANTIGRAVITY_CLI_INSTALLER_URL} | iex");
+                    run_antigravity_cli_command_bounded(
+                        &powershell,
+                        &[
+                            "-NoLogo",
+                            "-NoProfile",
+                            "-NonInteractive",
+                            "-Command",
+                            &installer_command,
+                        ],
+                        None,
+                        ANTIGRAVITY_CLI_INSTALL_TIMEOUT,
+                        ANTIGRAVITY_CLI_INSTALL_OUTPUT_LIMIT,
+                    )
+                })
+                .await
+                .unwrap_or_else(|_| AntigravityProcessOutcome {
+                    exit_code: None,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    timed_out: false,
+                    overflowed: false,
+                    termination_confirmed: false,
+                    drain_completed: false,
+                })
+            },
+            || get_antigravity_cli_status(Some(true)),
+            Duration::from_secs(1),
+        )
+        .await
+    }
+}
 pub async fn update_antigravity_cli_internal<FV, FutV, FU, FutU, FR, FutR>(
     agy_path: Option<&Path>,
     state: &AntigravityAuthState,

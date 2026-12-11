@@ -1066,6 +1066,32 @@ pub(super) fn record_timeout_outcome_unknown(state: CliToolsState, tool_name: &s
     invalidate_cli_tools_cache();
 }
 
+pub(super) fn cli_operation_timeout(tool_name: &str) -> Duration {
+    if tool_name == "dsh" {
+        Duration::from_secs(600)
+    } else {
+        Duration::from_secs(120)
+    }
+}
+
+pub(super) fn format_cli_timeout_message(
+    action: &str,
+    tool_name: &str,
+    timeout: Duration,
+    npm_logs_dir: Option<&Path>,
+) -> String {
+    let seconds = timeout.as_secs();
+    match npm_logs_dir {
+        Some(path) => format!(
+            "{action} of '{tool_name}' timed out after {seconds} seconds. Outcome unknown. npm debug logs may be available in: {}",
+            path.display()
+        ),
+        None => format!(
+            "{action} of '{tool_name}' timed out after {seconds} seconds. Outcome unknown. npm debug log location is unavailable."
+        ),
+    }
+}
+
 pub async fn run_cli_install(tool_name: &str) -> Result<CliToolInfo, String> {
     let _lock = CLI_MUTEX.lock().await;
 
@@ -1111,6 +1137,12 @@ pub async fn run_cli_install(tool_name: &str) -> Result<CliToolInfo, String> {
     let install_target = format!("{pkg}@latest");
 
     let env_allowlist = get_npm_env_allowlist();
+    let timeout = cli_operation_timeout(tool_name);
+    let npm_logs_dir = if tool_name == "dsh" {
+        query_npm_cache_logs_dir(&npm_path).await
+    } else {
+        None
+    };
 
     let runner = ProcessRunner::new();
     let res = runner
@@ -1119,7 +1151,7 @@ pub async fn run_cli_install(tool_name: &str) -> Result<CliToolInfo, String> {
             &["install".to_string(), "-g".to_string(), install_target],
             None,
             None,
-            Duration::from_secs(120),
+            timeout,
             None,
             &env_allowlist,
         )
@@ -1133,15 +1165,14 @@ pub async fn run_cli_install(tool_name: &str) -> Result<CliToolInfo, String> {
                     tokio::time::sleep(Duration::from_millis(500)).await;
                 }
 
-                record_timeout_outcome_unknown(
-                    state,
+                let timeout_message = format_cli_timeout_message(
+                    "Installation",
                     tool_name,
-                    "Installation process timed out after 120 seconds",
+                    timeout,
+                    npm_logs_dir.as_deref(),
                 );
-
-                return Err(format!(
-                    "Installation of '{tool_name}' timed out after 120 seconds. Outcome unknown."
-                ));
+                record_timeout_outcome_unknown(state, tool_name, &timeout_message);
+                return Err(timeout_message);
             }
 
             if proc_res.exit_code != Some(0) {
@@ -1297,6 +1328,12 @@ pub async fn run_cli_update(tool_name: &str, check_id: &str) -> Result<CliToolIn
     let install_target = format!("{pkg}@{exact_version}");
 
     let env_allowlist = get_npm_env_allowlist();
+    let timeout = cli_operation_timeout(tool_name);
+    let npm_logs_dir = if tool_name == "dsh" {
+        query_npm_cache_logs_dir(&npm_path).await
+    } else {
+        None
+    };
 
     let runner = ProcessRunner::new();
     let res = runner
@@ -1305,7 +1342,7 @@ pub async fn run_cli_update(tool_name: &str, check_id: &str) -> Result<CliToolIn
             &["install".to_string(), "-g".to_string(), install_target],
             None,
             None,
-            Duration::from_secs(120),
+            timeout,
             None,
             &env_allowlist,
         )
@@ -1319,15 +1356,10 @@ pub async fn run_cli_update(tool_name: &str, check_id: &str) -> Result<CliToolIn
                     tokio::time::sleep(Duration::from_millis(500)).await;
                 }
 
-                record_timeout_outcome_unknown(
-                    state,
-                    tool_name,
-                    "Update process timed out after 120 seconds",
-                );
-
-                return Err(format!(
-                    "Update of '{tool_name}' timed out after 120 seconds. Outcome unknown."
-                ));
+                let timeout_message =
+                    format_cli_timeout_message("Update", tool_name, timeout, npm_logs_dir.as_deref());
+                record_timeout_outcome_unknown(state, tool_name, &timeout_message);
+                return Err(timeout_message);
             }
 
             if proc_res.exit_code != Some(0) {

@@ -242,14 +242,20 @@ export default function CliToolsCard({
       try {
         setActionLoadingTool(name);
         setError(null);
-        const updatedAgy = await client.updateAntigravityCli();
+        const updatedAgy = is_update
+          ? await client.updateAntigravityCli()
+          : await client.installAntigravityCli();
         const agyStatusGen = updatedAgy?.status_generation ?? updatedAgy?.auth_generation ?? 0;
         agyMinGenRef.current = Math.max(agyMinGenRef.current, updatedAgy?.auth_generation ?? 0);
         agyMinStatusGenRef.current = Math.max(agyMinStatusGenRef.current, agyStatusGen);
         if (agyReqId === agyRequestSeqRef.current) {
           setAntigravityCliStatus(updatedAgy ?? null);
         }
-        setSuccessMessage(`${display_name} updated successfully`);
+        setSuccessMessage(
+          is_update
+            ? `${display_name} updated successfully`
+            : t("cliTools.antigravityInstallSuccess") || `${display_name} installed successfully`,
+        );
         setTimeout(() => setSuccessMessage(null), 3500);
       } catch (e: unknown) {
         setError(String(e));
@@ -401,7 +407,7 @@ export default function CliToolsCard({
             const isBusy = actionLoadingTool === tool.name || launchingAuth === tool.name;
             const isDisabled = isBusy || actionLoadingTool !== null || loading || checkingUpdates || !!tool.prerequisite_error || !!tool.outcome_unknown;
             const auth = authStatus.find((a) => a.name === tool.name);
-            const toolStatus = tool.status ?? (tool.outcome_unknown ? "unknown" : tool.execution_error ? "execution_error" : tool.installed ? "installed" : "not_installed");
+            const toolStatus = tool.outcome_unknown ? "unknown" : (tool.status ?? (tool.execution_error ? "execution_error" : tool.installed ? "installed" : "not_installed"));
 
             return (
               <div
@@ -521,6 +527,12 @@ export default function CliToolsCard({
                   )}
                 </div>
 
+                {tool.name === "dsh" && actionLoadingTool === "dsh" && (
+                  <div role="status" data-testid="dsh-operation-progress" style={{ fontSize: 12, color: "#57606a" }}>
+                    <span aria-hidden="true">⏳ </span>{t("cliTools.dshOperationInProgress")}
+                  </div>
+                )}
+
                 {/* Auth status block */}
                 {auth && tool.name !== "dsh" && (
                   <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginTop: 2 }}>
@@ -588,7 +600,9 @@ export default function CliToolsCard({
                   </div>
                 )}
                 {tool.name === "dsh" && (() => {
-                  const readiness = !tool.installed
+                  const readiness = tool.outcome_unknown || toolStatus === "unknown"
+                    ? { label: t("cliTools.dshReadinessUnknown"), bg: "#fff8c5", fg: "#9a6700", border: "#d4a72c", state: "unknown" }
+                    : !tool.installed
                     ? { label: t("cliTools.dshReadinessNotInstalled"), bg: "#f6f8fa", fg: "#57606a", border: "#d0d7de", state: "not_installed" }
                     : auth?.dsh_api_key_status !== "configured"
                     ? { label: t("cliTools.dshReadinessNeedsApiKey"), bg: "#fff8c5", fg: "#9a6700", border: "#d4a72c", state: "needs_api_key" }
@@ -993,7 +1007,33 @@ export default function CliToolsCard({
               )}
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                    {antigravityCliStatus.installed && antigravityCliStatus.update_available ? (
+                    {!antigravityCliStatus.installed && antigravityCliStatus.install_supported ? (
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        style={{ fontSize: 11, padding: "4px 10px" }}
+                        data-testid="btn-install-antigravity_cli"
+                        onClick={() =>
+                          setConfirmTool({
+                            name: "antigravity_cli",
+                            display_name: "Antigravity CLI",
+                            package_name: "agy",
+                            is_preview: false,
+                            is_update: false,
+                            latest_version: null,
+                            check_id: null,
+                          })
+                        }
+                        disabled={
+                          loading ||
+                          checkingUpdates ||
+                          actionLoadingTool !== null ||
+                          Boolean(antigravityCliStatus.outcome_unknown)
+                        }
+                      >
+                        {actionLoadingTool === "antigravity_cli" ? "..." : t("antigravity.cliToolInstallBtn")}
+                      </button>
+                    ) : antigravityCliStatus.installed && antigravityCliStatus.update_available ? (
                       <button
                         type="button"
                         className="btn btn-primary"
@@ -1059,21 +1099,27 @@ export default function CliToolsCard({
             }}
           >
             <h4 style={{ margin: "0 0 10px 0", fontSize: 15, fontWeight: 700, color: "#24292f" }}>
-              {confirmTool.is_update
-                ? t("antigravity.cliToolUpdateConfirmTitle") || `Update ${confirmTool.display_name}`
-                : t("antigravity.cliToolInstallConfirmTitle") || `Install ${confirmTool.display_name}`}
+              {confirmTool.name === "antigravity_cli" && !confirmTool.is_update
+                ? t("cliTools.antigravityInstallConfirmTitle") || "Install Antigravity CLI"
+                : confirmTool.is_update
+                  ? t("antigravity.cliToolUpdateConfirmTitle") || `Update ${confirmTool.display_name}`
+                  : t("antigravity.cliToolInstallConfirmTitle") || `Install ${confirmTool.display_name}`}
             </h4>
             <p style={{ margin: "0 0 12px 0", fontSize: 13, color: "#57606a", lineHeight: 1.5 }}>
-              {confirmTool.is_update
-                ? t("antigravity.cliToolUpdateConfirm")
-                : t("antigravity.cliToolInstallConfirm")}
+              {confirmTool.name === "antigravity_cli" && !confirmTool.is_update
+                ? t("cliTools.antigravityInstallConfirm") || "Run the official Antigravity CLI installer from antigravity.google."
+                : confirmTool.is_update
+                  ? t("antigravity.cliToolUpdateConfirm")
+                  : t("antigravity.cliToolInstallConfirm")}
             </p>
+            {!(confirmTool.name === "antigravity_cli" && !confirmTool.is_update) && (
             <div style={{ marginBottom: 14, fontSize: 12, color: "#24292f" }}>
               <strong>Package:</strong>{" "}
               <code>
                 {confirmTool.package_name}@{confirmTool.latest_version ?? "latest"}
               </code>
             </div>
+            )}
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 10 }}>
               <button
                 type="button"

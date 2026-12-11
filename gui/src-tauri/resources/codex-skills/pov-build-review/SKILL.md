@@ -13,7 +13,7 @@ description: 承認済み計画に基づく実装・テスト、独立実装レ�
 - **実装主体 (Implementer)**: 承認済み正本計画書（`.plan/<name>.md` 等）の範囲内でコード変更およびテストを実施し、実装履歴を計画書に記録する。
 - **Reviewer (検査担当)**: 実装差分および計画書を完全な読み取り専用（Read-Only）として検査し、合否判定（`APPROVED` / `REQUEST_CHANGES`）と具体的根拠付き指摘のみを返す。**Reviewer 自身によるコード・計画書の直接変更は禁止される**。
 - **Reviser (是正担当)**: 指摘事項に基づき最小限の是正実装を行い、回帰テストを実施する。
-- **Role assignmentの実行**: `resolve` が確認する `CODEX_HOME/pov-review-settings.json` のCodex Planner/Reviser割当を使う。設定が未設定・不正・競合中なら停止し、旧mirror roleや別surfaceへfallbackしない。Reviewer設定は既存のglobal reviewer設定から独立して解決する。
+- **Role assignmentの実行**: `resolve` が確認する `CODEX_HOME/pov-review-settings.json` の `workflow_role_assignments.codex` にあるCodex Planner/Reviser割当を使う。設定が未設定・不正・競合中なら停止し、旧mirror roleや別surfaceへfallbackしない。`.active-plan.json` の旧 `role_assignments` / `project_roles` は移行専用で、Workflow実行時に参照しない。Reviewer設定は既存のglobal reviewer設定から独立して解決する。
 - レビュー完了後、commit、push、tag、release等は行わずに停止する。
 
 ## 共通契約

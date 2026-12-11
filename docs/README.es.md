@@ -15,7 +15,7 @@ Poverello Coding Tools (que aparece en la aplicación como **Poverello**) es una
 > [!TIP]
 > **Novedades:** Consulta [NEWS.md (Notas de la versión)](../NEWS.md) para ver las funciones, detalles de implementación y cambios de cada versión.
 
-La versión 0.28.2 mantiene una lista compartida de repositorios, pero guarda por separado los archivos de plan de Antigravity y Codex. El archivo Markdown seleccionado determina su repositorio. Cada fila se puede cambiar o desvincular, y una acción independiente añade otro repositorio. Los roles Planner/Reviser son comunes en cada superficie de Autocode. No hay selección ni prioridad de proyecto activo. Consulta [NEWS.md](../NEWS.md) para más detalles.
+La versión 0.28.7 modulariza la configuración de Gateway API, añade la instalación confirmada de Antigravity CLI y mejora la fiabilidad de la instalación y actualización de DeepSeek Harness CLI. Consulta [NEWS.md](../NEWS.md) para más detalles.
 
 ---
 

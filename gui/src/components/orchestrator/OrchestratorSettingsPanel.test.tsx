@@ -9,6 +9,7 @@ import type { OrchestratorConfig, OrchestratorProfile } from "../../types/orches
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 const invokeMock = vi.mocked(invoke);
+const expandedProviderStorage = new Map<string, string>();
 const summaryTranslator = (key: unknown) => ({
   "apiKeyPanel.thinkingModeOn": "Thinking",
   "apiKeyPanel.thinkingOnly": "Thinking only",
@@ -47,7 +48,15 @@ const persistedConfig: OrchestratorConfig = {
 describe("OrchestratorSettingsPanel", () => {
   beforeEach(() => {
     invokeMock.mockReset();
-    localStorage.removeItem("anthro-bridge.orchestrator-settings.expanded-providers");
+    expandedProviderStorage.clear();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => expandedProviderStorage.get(key) ?? null,
+      setItem: (key: string, value: string) => expandedProviderStorage.set(key, value),
+      removeItem: (key: string) => expandedProviderStorage.delete(key),
+      clear: () => expandedProviderStorage.clear(),
+      key: (index: number) => [...expandedProviderStorage.keys()][index] ?? null,
+      get length() { return expandedProviderStorage.size; },
+    });
     invokeMock.mockImplementation(async (command) => {
       if (command === "get_orchestrator_config") return persistedConfig;
       return null;
@@ -586,7 +595,7 @@ describe("OrchestratorSettingsPanel", () => {
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("update_orchestrator_config", expect.objectContaining({
       config: expect.objectContaining({
         profiles: expect.arrayContaining([
-          expect.objectContaining({ providerId: "zai", model: "glm-5.3", contextWindowTokens: 1_048_576 }),
+          expect.objectContaining({ providerId: "zai", model: "glm-5.4", contextWindowTokens: 1_000_000 }),
         ]),
       }),
     })));

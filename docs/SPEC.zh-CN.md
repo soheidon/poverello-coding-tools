@@ -10,7 +10,7 @@
 > **v0.27.3**: 为 Antigravity Autocode 和 Codex Autocode 添加相互独立的项目-计划行。每个界面始终保留一个主行，并可添加一个可选的第二行。选择 `.md` 计划文件后，会将其关联到包含该文件的 Git 仓库；两个界面分别保存各自的选择。计划文件夹设置仅在没有 Active Plan 时决定文件选择器的起始目录，不限制可选文件，也不定义项目根目录。移除可选行只会清除 Poverello 中的关联，不会删除文件。
 > **v0.28.0**: 使 primary 与 secondary 项目计划槽位可平等选择，并为每个 Antigravity 项目添加独立的 AgentOpt 控制、FAST / BALANCED / STRICT 直接预设及自定义设置编辑器。可在设置中安装或修复受管理的 `pov-direct.md` 规则。将 GPT-6.2 Sol 加入 Codex CLI Reviewer，并将 GPT-6.2 Sol / Sol Pro / Astra / Astra Pro 加入 OpenRouter 目录。受支持的 Windows 正式版可通过 GitHub Releases 安装签名更新；开发版不使用更新器。
 
-> **v0.28.2：** 按仓库和 Autocode 界面分别保存计划文件，并根据所选 Markdown 文件确定仓库。支持替换、添加和解除关联；Planner/Reviser 角色按界面共用。不设置活动项目或优先级。
+> **v0.28.7：** 将 Gateway API 设置模块化以便复用，新增经确认后在 Windows 上安装 Antigravity CLI 的流程，并通过最长 10 分钟的处理时限和 npm 日志位置提示提升 DeepSeek Harness CLI 安装与更新的可诊断性。
 
 ## 概述
 

@@ -15,7 +15,7 @@ Poverello Coding Tools（應用程式內顯示名稱為 **Poverello**）是一�
 > [!TIP]
 > **最新消息：** 請參閱 [NEWS.md（版本說明）](../NEWS.md)，了解各版本功能、實作細節與變更記錄。
 
-v0.28.2 共用已註冊的儲存庫清單，但會分別儲存 Antigravity 與 Codex 的計畫檔案。所選 Markdown 檔案決定所屬儲存庫。每一列都可更換或解除關聯，也可透過獨立操作新增其他儲存庫。Planner/Reviser 角色在各自的 Autocode 介面共用；不設定作用中專案或優先順序。詳情請參閱 [NEWS.md](../NEWS.md)。
+v0.28.7 將 Gateway API 設定模組化，新增確認後安裝 Antigravity CLI 的流程，並提升 DeepSeek Harness CLI 安裝與更新的可靠性。詳情請參閱 [NEWS.md](../NEWS.md)。
 
 ---
 

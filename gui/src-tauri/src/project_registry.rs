@@ -1903,14 +1903,23 @@ mod tests {
         assert!(!codex_plan_only.contains("save_plan_checkpoint"));
         assert!(!codex_plan_only.contains("advance_pinned_workflow_target"));
 
-        let skills = [
+        let codex_skills = [
             include_str!("../resources/codex-skills/pov-build-review/SKILL.md"),
             include_str!("../resources/codex-skills/pov-full-cycle/SKILL.md"),
+        ];
+        for (skill, workflow) in codex_skills.iter().zip(["pov-build-review", "pov-full-cycle"]) {
+            assert!(skill.contains("plan_cas_helper.py"));
+            assert!(skill.contains(&format!("resolve --workflow {workflow} --surface codex")));
+            assert!(skill.contains("--plan"));
+            assert!(skill.contains("旧active slotへfallbackしない"));
+        }
+
+        let antigravity_skills = [
             include_str!("../resources/antigravity-skills/pov-plan-only/SKILL.md"),
             include_str!("../resources/antigravity-skills/pov-build-review/SKILL.md"),
             include_str!("../resources/antigravity-skills/pov-full-cycle/SKILL.md"),
         ];
-        for skill in skills {
+        for skill in antigravity_skills {
             assert!(skill.contains("絶対パスの `selected_plan_path`"));
             assert!(skill.contains("resolve_project_context_for_plan"));
             assert!(skill.contains("launch_pinned_plan_workflow_for_selected_plan"));
