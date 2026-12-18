@@ -575,7 +575,7 @@ pub fn classify_rule_file(
     }
 }
 
-fn replace_file_atomically(temp: &Path, target: &Path) -> std::io::Result<()> {
+pub(crate) fn replace_file_atomically(temp: &Path, target: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;

@@ -116,6 +116,40 @@ pub struct PinnedWorkflowLaunch {
     pub workflow_run_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub antigravity_permission_check:
+        Option<crate::antigravity_permissions::AntigravityAutocodePermissionCheckResult>,
+}
+
+fn check_antigravity_permissions_on_launch(
+    surface: &str,
+    locks_dir: &Path,
+    repo_root: &Path,
+    plan_path: &str,
+) -> Result<Option<crate::antigravity_permissions::AntigravityAutocodePermissionCheckResult>, String>
+{
+    if surface != "antigravity" {
+        return Ok(None);
+    }
+    let store_path = crate::paths::antigravity_permission_modes_path();
+    let agy_cfg = crate::paths::antigravity_config_dir()?;
+    let repo_str = repo_root.to_string_lossy().to_string();
+    let check = crate::antigravity_permissions::verify_and_ensure_for_plan_at(
+        &store_path,
+        locks_dir,
+        &agy_cfg,
+        &repo_str,
+        plan_path,
+    )?;
+    tracing::info!(
+        target: "antigravity_permissions",
+        mode = %check.mode,
+        applied_on_disk = check.applied_on_disk,
+        reflection_status = ?check.reflection_status,
+        "Autocode permission check completed for {}",
+        plan_path
+    );
+    Ok(Some(check))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -1398,11 +1432,18 @@ pub fn launch_pinned_plan_workflow(
             plan_path: pinned_target.plan_path.clone(),
         },
     )?;
+    let antigravity_permission_check = check_antigravity_permissions_on_launch(
+        surface,
+        &locks_dir,
+        &canonical_repo,
+        &pinned_target.plan_path,
+    )?;
     Ok(PinnedWorkflowLaunch {
         role_assignment,
         pinned_target,
         workflow_run_id: Some(workflow_run_id),
         launch_token: Some(launch_token),
+        antigravity_permission_check,
     })
 }
 
@@ -1446,16 +1487,23 @@ pub fn launch_pinned_plan_workflow_for_plan(
         &launch_token,
         RunLogicalIdentity {
             project_id: Some(context.project_id),
-            surface: context.surface,
+            surface: context.surface.clone(),
             repo_root: repo_root.to_string_lossy().to_string(),
-            plan_path: details.rel_path,
+            plan_path: details.rel_path.clone(),
         },
+    )?;
+    let antigravity_permission_check = check_antigravity_permissions_on_launch(
+        &context.surface,
+        &locks_dir,
+        &repo_root,
+        &details.rel_path,
     )?;
     Ok(PinnedWorkflowLaunch {
         role_assignment,
         pinned_target,
         workflow_run_id: Some(workflow_run_id),
         launch_token: Some(launch_token),
+        antigravity_permission_check,
     })
 }
 
@@ -3180,16 +3228,23 @@ pub fn authorize_plan_resumption_for_plan(
         &resume_token,
         RunLogicalIdentity {
             project_id: Some(context.project_id),
-            surface: context.surface,
+            surface: context.surface.clone(),
             repo_root: repo_root.to_string_lossy().to_string(),
-            plan_path: outcome.details.rel_path,
+            plan_path: outcome.details.rel_path.clone(),
         },
+    )?;
+    let antigravity_permission_check = check_antigravity_permissions_on_launch(
+        &context.surface,
+        &locks_dir,
+        &repo_root,
+        &outcome.details.rel_path,
     )?;
     Ok(PinnedWorkflowLaunch {
         role_assignment,
         pinned_target,
         workflow_run_id: Some(workflow_run_id),
         launch_token: Some(resume_token),
+        antigravity_permission_check,
     })
 }
 

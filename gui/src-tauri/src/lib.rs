@@ -16,6 +16,7 @@ use tokio::sync::oneshot;
 
 pub mod agent_opt;
 mod antigravity_global_rules;
+pub mod antigravity_permissions;
 pub mod cli_tools;
 pub mod gateway_api_settings;
 use gateway_api_settings::*;
@@ -8661,6 +8662,82 @@ fn sync_affected_repo_mirrors(
 }
 
 #[tauri::command]
+fn get_antigravity_plan_permission_modes(
+) -> Result<antigravity_permissions::AntigravityPermissionModesSnapshot, String> {
+    let store_path = paths::antigravity_permission_modes_path();
+    let agy_cfg = paths::antigravity_config_dir().ok();
+    let workspace_roots: Vec<String> = ensure_project_registry_loaded()
+        .map(|reg| reg.projects.into_iter().map(|p| p.repo_root).collect())
+        .unwrap_or_default();
+    antigravity_permissions::get_permission_modes_snapshot_with_hooks_at(
+        &store_path,
+        agy_cfg.as_deref(),
+        &workspace_roots,
+    )
+}
+
+#[tauri::command]
+fn set_antigravity_plan_permission_mode(
+    repo_root: String,
+    plan_path: String,
+    project_id: Option<String>,
+    enabled: bool,
+) -> Result<antigravity_permissions::AntigravityPermissionToggleResult, String> {
+    let store_path = paths::antigravity_permission_modes_path();
+    let locks_dir = paths::plan_locks_dir();
+    let agy_cfg = paths::antigravity_config_dir()?;
+    let res = antigravity_permissions::set_plan_permission_mode_at(
+        &store_path,
+        &locks_dir,
+        &agy_cfg,
+        &repo_root,
+        &plan_path,
+        project_id.as_deref(),
+        enabled,
+    );
+    if let Err(ref err) = res {
+        tracing::warn!(
+            target: "antigravity_permissions",
+            repo_root = %repo_root,
+            plan_path = %plan_path,
+            enabled,
+            "Failed to toggle Antigravity permission mode: {err}"
+        );
+    }
+    res
+}
+
+#[tauri::command]
+fn ensure_antigravity_plan_permissions_for_autocode(
+    selected_plan_path: String,
+) -> Result<antigravity_permissions::AntigravityAutocodePermissionCheckResult, String> {
+    let registry_path = paths::project_registry_path();
+    let context = project_registry::resolve_project_context_for_plan_at(
+        &registry_path,
+        "antigravity",
+        Path::new(&selected_plan_path),
+    )?;
+    let store_path = paths::antigravity_permission_modes_path();
+    let locks_dir = paths::plan_locks_dir();
+    let agy_cfg = paths::antigravity_config_dir()?;
+    let res = antigravity_permissions::verify_and_ensure_for_plan_at(
+        &store_path,
+        &locks_dir,
+        &agy_cfg,
+        &context.repo_root,
+        &context.plan_path,
+    );
+    if let Err(ref err) = res {
+        tracing::warn!(
+            target: "antigravity_permissions",
+            selected_plan_path = %selected_plan_path,
+            "Autocode permission check failed: {err}"
+        );
+    }
+    res
+}
+
+#[tauri::command]
 fn get_project_registry() -> Result<project_registry::ProjectRegistryView, String> {
     Ok(ensure_project_registry_loaded()?.into())
 }
@@ -8715,7 +8792,15 @@ fn set_project_plan_path(
     plan_path: Option<String>,
     surface: Option<String>,
 ) -> Result<project_registry::ProjectRegistryView, String> {
-    let _ = ensure_project_registry_loaded()?;
+    let before = ensure_project_registry_loaded()?;
+    let prev_antigravity = before
+        .projects
+        .iter()
+        .find(|p| p.project_id == project_id)
+        .and_then(|p| {
+            p.plan_path_for_surface("antigravity")
+                .map(|pp| (p.repo_root.clone(), pp.to_string()))
+        });
     let registry_path = paths::project_registry_path();
     let state = if let Some(surface) = surface.as_deref() {
         project_registry::set_project_plan_path_for_surface_at(
@@ -8731,6 +8816,26 @@ fn set_project_plan_path(
             plan_path.as_deref(),
         )?
     };
+    if surface.as_deref().is_none_or(|s| s == "antigravity") {
+        if let Some((old_repo, old_plan)) = prev_antigravity {
+            let new_plan = state
+                .projects
+                .iter()
+                .find(|p| p.project_id == project_id)
+                .and_then(|p| p.plan_path_for_surface("antigravity"));
+            if new_plan != Some(old_plan.as_str()) {
+                if let Ok(agy_cfg) = paths::antigravity_config_dir() {
+                    antigravity_permissions::cleanup_plan_permission_mode_at(
+                        &paths::antigravity_permission_modes_path(),
+                        &paths::plan_locks_dir(),
+                        &agy_cfg,
+                        &old_repo,
+                        &old_plan,
+                    );
+                }
+            }
+        }
+    }
     sync_surface_compatibility_mirrors(&state);
     let mirror_err =
         sync_affected_repo_mirrors(&state, &[project_id.as_str()], &[], surface.as_deref());
@@ -8825,6 +8930,14 @@ fn unregister_project_from_registry(
     surface: Option<String>,
 ) -> Result<project_registry::ProjectRegistryView, String> {
     let before = ensure_project_registry_loaded()?;
+    let old_antigravity = before
+        .projects
+        .iter()
+        .find(|p| p.project_id == project_id)
+        .and_then(|p| {
+            p.plan_path_for_surface("antigravity")
+                .map(|pp| (p.repo_root.clone(), pp.to_string()))
+        });
     let old_repo = before
         .projects
         .iter()
@@ -8837,6 +8950,19 @@ fn unregister_project_from_registry(
         project_registry::unregister_project_at(&registry_path, &project_id)?
     };
     sync_surface_compatibility_mirrors(&state);
+    if surface.as_deref().is_none_or(|s| s == "antigravity") {
+        if let Some((old_repo_str, old_plan_str)) = old_antigravity {
+            if let Ok(agy_cfg) = paths::antigravity_config_dir() {
+                antigravity_permissions::cleanup_plan_permission_mode_at(
+                    &paths::antigravity_permission_modes_path(),
+                    &paths::plan_locks_dir(),
+                    &agy_cfg,
+                    &old_repo_str,
+                    &old_plan_str,
+                );
+            }
+        }
+    }
     let mut removed_vec = Vec::new();
     let mut affected_vec = Vec::new();
     if state.projects.iter().any(|p| p.project_id == project_id) {
@@ -9679,6 +9805,14 @@ async fn test_dsh_api_connection() -> Result<cli_tools::DshApiConnectionTestResu
 }
 
 #[tauri::command]
+async fn save_dsh_api_key(
+    env_var_name: String,
+    api_key: String,
+) -> Result<cli_tools::DshApiKeySaveResult, String> {
+    cli_tools::save_dsh_api_key(env_var_name, api_key).await
+}
+
+#[tauri::command]
 async fn get_antigravity_cli_status(
     refresh: Option<bool>,
 ) -> Result<cli_tools::AntigravityCliPreflightStatus, String> {
@@ -9727,6 +9861,13 @@ async fn run_node_winget_action(
     package_id: String,
 ) -> Result<cli_tools::NodeWingetActionResult, String> {
     cli_tools::run_node_winget_action(action, package_id).await
+}
+
+#[tauri::command]
+async fn run_node_npm_uninstall(
+    options: cli_tools::NodeNpmUninstallOptions,
+) -> Result<cli_tools::NodeNpmUninstallResult, String> {
+    cli_tools::run_node_npm_uninstall(options).await
 }
 
 #[tauri::command]
@@ -12688,6 +12829,9 @@ pub fn run() {
             get_selected_project_plan_context,
             set_project_plan_slots,
             get_project_registry,
+            get_antigravity_plan_permission_modes,
+            set_antigravity_plan_permission_mode,
+            ensure_antigravity_plan_permissions_for_autocode,
             register_project_in_registry,
             set_project_plan_path,
             replace_project_plan_association,
@@ -12723,6 +12867,7 @@ pub fn run() {
             launch_cli_auth,
             open_dsh_web_ui,
             test_dsh_api_connection,
+            save_dsh_api_key,
             get_antigravity_cli_status,
             check_antigravity_cli_latest_version,
             update_antigravity_cli,
@@ -12731,6 +12876,7 @@ pub fn run() {
             open_node_download_page,
             check_node_winget_status,
             run_node_winget_action,
+            run_node_npm_uninstall,
             check_npm_latest_status,
             run_npm_latest_upgrade,
             install_all_antigravity_commands,

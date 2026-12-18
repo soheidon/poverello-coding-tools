@@ -270,9 +270,15 @@ use super::types::*;
 
     #[test]
     fn test_resolve_koffi_module_path_resolves_dev_and_staged_resource() {
-        // Dev gui/node_modules
-        let dev_path = resolve_koffi_module_path(None);
-        assert!(dev_path.is_some(), "Expected Koffi to resolve from gui/node_modules");
+        // Dev node_modules (asserted when koffi is installed in the host repo)
+        let dev_koffi = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("node_modules")
+            .join("koffi");
+        if dev_koffi.is_dir() {
+            let dev_path = resolve_koffi_module_path(None);
+            assert!(dev_path.is_some(), "Expected Koffi to resolve from dev node_modules");
+        }
 
         // Staged resource dir
         let stage = tempfile::tempdir().unwrap();
@@ -407,6 +413,7 @@ use super::types::*;
                 message: "Process timed out after 120s".to_string(),
                 recorded_at: "2026-11-01T00:00:00Z".to_string(),
             }),
+            dsh_api_key_env_var: Some("DEEPSEEK_API_KEY".to_string()),
         };
 
         let json = serde_json::to_string_pretty(&state).unwrap();
@@ -886,6 +893,7 @@ use super::types::*;
             codex_home: None,
             last_checked_at: Some("2026-11-02T00:00:00Z".to_string()),
             dsh_api_key_status: None,
+            dsh_api_key_env_var: None,
             dsh_account_status: None,
             dsh_api_connection_status: None,
             dsh_web_status: None,
@@ -1036,6 +1044,7 @@ use super::types::*;
                 message: "timeout".to_string(),
                 recorded_at: "not-an-rfc3339-timestamp".to_string(),
             }),
+            dsh_api_key_env_var: None,
         };
         let _ = write_cli_tools_state(&invalid_state);
 
@@ -1051,6 +1060,7 @@ use super::types::*;
                 message: "timeout".to_string(),
                 recorded_at: chrono::Utc::now().to_rfc3339(),
             }),
+            dsh_api_key_env_var: None,
         };
         let _ = write_cli_tools_state(&fresh_state);
 
@@ -1083,6 +1093,7 @@ use super::types::*;
                 message: "timeout".to_string(),
                 recorded_at: past_time.clone(),
             }),
+            dsh_api_key_env_var: None,
         };
         let _ = write_cli_tools_state(&unready_state);
 
@@ -1117,6 +1128,7 @@ use super::types::*;
                 message: "timeout".to_string(),
                 recorded_at: past_time.clone(),
             }),
+            dsh_api_key_env_var: None,
         };
         let _ = write_cli_tools_state(&past_missing_state);
 
@@ -1165,6 +1177,7 @@ use super::types::*;
                 message: "timeout".to_string(),
                 recorded_at: past_time.clone(),
             }),
+            dsh_api_key_env_var: None,
         };
         let _ = write_cli_tools_state(&past_broken_state);
 
@@ -1217,6 +1230,7 @@ use super::types::*;
                 message: "timeout".to_string(),
                 recorded_at: past_time,
             }),
+            dsh_api_key_env_var: None,
         };
         write_cli_tools_state(&past_codex_state).unwrap();
 
@@ -4003,4 +4017,405 @@ Node.js (LTS)    OpenJS.NodeJS.LTS  24.17.0 winget
         assert_eq!(npm_runner_hits.load(Ordering::SeqCst), 0);
         assert!(winget_runner_hits.load(Ordering::SeqCst) >= 1);
         assert!(!shared_lock.load(Ordering::SeqCst));
+    }
+
+    fn make_node_prereqs(installed: bool, node_path: Option<&str>, npm_prefix: Option<&str>) -> NodePrerequisiteStatus {
+        NodePrerequisiteStatus {
+            node_installed: installed,
+            node_version: if installed { Some("16.17.1".to_string()) } else { None },
+            node_major_version: if installed { Some(16) } else { None },
+            node_path: node_path.map(str::to_string),
+            npm_installed: installed,
+            npm_version: if installed { Some("8.15.0".to_string()) } else { None },
+            npm_path: if installed {
+                Some(r"C:\Program Files\nodejs\npm.cmd".to_string())
+            } else {
+                None
+            },
+            node_npm_ready: installed,
+            gemini_node_ready: false,
+            message: None,
+            npm_global_prefix: npm_prefix.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn test_msiexec_uninstall_string_strict_tokenizer_and_parser() {
+        let valid = r#""C:\Windows\System32\msiexec.exe" /I{12345678-1234-1234-1234-1234567890AB}"#;
+        assert_eq!(
+            parse_msiexec_product_code_with_sysroot(valid, Some(r"C:\Windows")).unwrap(),
+            "{12345678-1234-1234-1234-1234567890AB}"
+        );
+        let bare = r#"MsiExec.exe /x {abcdef12-3456-7890-abcd-ef1234567890} /passive"#;
+        assert_eq!(
+            parse_msiexec_product_code_with_sysroot(bare, Some(r"C:\Windows")).unwrap(),
+            "{ABCDEF12-3456-7890-ABCD-EF1234567890}"
+        );
+        // Reject malformed quotes, backslash before quote, shell operators, non-msiexec, extra props
+        assert!(parse_msiexec_product_code_with_sysroot(r#""C:\Windows\System32\msiexec.exe /I{12345678-1234-1234-1234-1234567890AB}"#, Some(r"C:\Windows")).is_err());
+        assert!(parse_msiexec_product_code_with_sysroot(r#""C:\Windows\System32\"msiexec.exe" /I{12345678-1234-1234-1234-1234567890AB}"#, Some(r"C:\Windows")).is_err());
+        assert!(parse_msiexec_product_code_with_sysroot(r#"msiexec.exe /I{12345678-1234-1234-1234-1234567890AB} & calc.exe"#, Some(r"C:\Windows")).is_err());
+        assert!(parse_msiexec_product_code_with_sysroot(r#"C:\Temp\msiexec.exe /I{12345678-1234-1234-1234-1234567890AB}"#, Some(r"C:\Windows")).is_err());
+        assert!(parse_msiexec_product_code_with_sysroot(r#"msiexec.exe /I{12345678-1234-1234-1234-1234567890AB} ALLUSERS=1"#, Some(r"C:\Windows")).is_err());
+        assert!(parse_msiexec_product_code_with_sysroot(r#"msiexec.exe /I{12345678-1234-1234-1234-1234567890AB} /X{12345678-1234-1234-1234-1234567890AC}"#, Some(r"C:\Windows")).is_err());
+    }
+
+    #[test]
+    fn test_validate_and_select_msi_entry_strict_checks() {
+        let valid_guid = "{11111111-2222-3333-4444-555555555555}";
+        let valid_entry = MsiUninstallRegistryEntry {
+            subkey_name: valid_guid.to_string(),
+            display_name: Some("Node.js".to_string()),
+            publisher: Some("OpenJS Foundation".to_string()),
+            windows_installer: Some(1),
+            uninstall_string: Some(format!("MsiExec.exe /I{valid_guid}")),
+            quiet_uninstall_string: None,
+            install_location: Some(r"C:\Program Files\nodejs\".to_string()),
+        };
+        let node_path = Path::new(r"C:\Program Files\nodejs\node.exe");
+        assert_eq!(
+            validate_and_select_msi_entry(&[valid_entry.clone()], Some(node_path)),
+            Ok(Some(valid_guid.to_string()))
+        );
+
+        // Wrong publisher -> rejected (Ok(None))
+        let wrong_pub = MsiUninstallRegistryEntry {
+            publisher: Some("Fake Publisher".to_string()),
+            ..valid_entry.clone()
+        };
+        assert_eq!(validate_and_select_msi_entry(&[wrong_pub], Some(node_path)), Ok(None));
+
+        // WindowsInstaller != 1 -> rejected
+        let non_msi = MsiUninstallRegistryEntry {
+            windows_installer: Some(0),
+            ..valid_entry.clone()
+        };
+        assert_eq!(validate_and_select_msi_entry(&[non_msi], Some(node_path)), Ok(None));
+
+        // Mismatched subkey GUID -> rejected
+        let mismatched_subkey = MsiUninstallRegistryEntry {
+            subkey_name: "{99999999-2222-3333-4444-555555555555}".to_string(),
+            ..valid_entry.clone()
+        };
+        assert_eq!(validate_and_select_msi_entry(&[mismatched_subkey], Some(node_path)), Ok(None));
+
+        // Malformed secondary QuietUninstallString -> rejected
+        let malformed_quiet = MsiUninstallRegistryEntry {
+            quiet_uninstall_string: Some(r#"C:\evil\tool.exe /x"#.to_string()),
+            ..valid_entry.clone()
+        };
+        assert_eq!(validate_and_select_msi_entry(&[malformed_quiet], Some(node_path)), Ok(None));
+
+        // Duplicate identical entries (e.g. registry view) deduplicate cleanly
+        assert_eq!(
+            validate_and_select_msi_entry(&[valid_entry.clone(), valid_entry.clone()], Some(node_path)),
+            Ok(Some(valid_guid.to_string()))
+        );
+
+        // Multiple distinct valid MSIs -> AmbiguousInstall
+        let second_guid = "{22222222-2222-3333-4444-555555555555}";
+        let second_entry = MsiUninstallRegistryEntry {
+            subkey_name: second_guid.to_string(),
+            uninstall_string: Some(format!("MsiExec.exe /I{second_guid}")),
+            ..valid_entry
+        };
+        let err = validate_and_select_msi_entry(&[
+            MsiUninstallRegistryEntry {
+                subkey_name: valid_guid.to_string(),
+                display_name: Some("Node.js".to_string()),
+                publisher: Some("Node.js Foundation".to_string()),
+                windows_installer: Some(1),
+                uninstall_string: Some(format!("MsiExec.exe /I{valid_guid}")),
+                quiet_uninstall_string: None,
+                install_location: None,
+            },
+            second_entry,
+        ], Some(node_path)).unwrap_err();
+        assert_eq!(err.0, NodeNpmUninstallOutcome::AmbiguousInstall);
+    }
+
+    #[tokio::test]
+    async fn test_run_node_npm_uninstall_winget_msi_and_guards() {
+        let lock = std::sync::atomic::AtomicBool::new(false);
+        let installed_prereq = make_node_prereqs(true, Some(r"C:\Program Files\nodejs\node.exe"), None);
+        let absent_prereq = make_node_prereqs(false, None, None);
+
+        // 1. WinGet unavailable -> fail closed, do not fall back to MSI
+        let msi_called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let msi_called_c = msi_called.clone();
+        let res_unavail = run_node_npm_uninstall_with(
+            true,
+            false,
+            NodeNpmUninstallOptions::default(),
+            &lock,
+            || {
+                let p = installed_prereq.clone();
+                async move { p }
+            },
+            |_, _| async { Ok(WingetCommandOutput { exit_code: Some(0), stdout: String::new(), stderr: String::new(), timed_out: false }) },
+            move || {
+                msi_called_c.store(true, Ordering::SeqCst);
+                async { Ok(Vec::new()) }
+            },
+            |_, _| async { unreachable!() },
+            |_, _| (false, None),
+        ).await.unwrap();
+        assert_eq!(res_unavail.outcome, NodeNpmUninstallOutcome::Failed);
+        assert!(!msi_called.load(Ordering::SeqCst));
+
+        // 2. WinGet query failure -> fail closed, no MSI fallback
+        let res_qfail = run_node_npm_uninstall_with(
+            true,
+            true,
+            NodeNpmUninstallOptions::default(),
+            &lock,
+            || {
+                let p = installed_prereq.clone();
+                async move { p }
+            },
+            |_, _| async { Ok(WingetCommandOutput { exit_code: Some(1), stdout: String::new(), stderr: "source error".to_string(), timed_out: false }) },
+            move || {
+                msi_called.store(true, Ordering::SeqCst);
+                async { Ok(Vec::new()) }
+            },
+            |_, _| async { unreachable!() },
+            |_, _| (false, None),
+        ).await.unwrap();
+        assert_eq!(res_qfail.outcome, NodeNpmUninstallOutcome::Failed);
+
+        // 3. Both OpenJS.NodeJS.LTS and OpenJS.NodeJS installed -> AmbiguousInstall
+        let res_both = run_node_npm_uninstall_with(
+            true,
+            true,
+            NodeNpmUninstallOptions::default(),
+            &lock,
+            || {
+                let p = installed_prereq.clone();
+                async move { p }
+            },
+            |args, _| async move {
+                let id = args.windows(2).find(|w| w[0] == "--id").map(|w| w[1].clone()).unwrap_or_default();
+                Ok(WingetCommandOutput {
+                    exit_code: Some(0),
+                    stdout: format!("Name Id Version\nNode.js {id} 22.12.0\n"),
+                    stderr: String::new(),
+                    timed_out: false,
+                })
+            },
+            || async { Ok(Vec::new()) },
+            |_, _| async { unreachable!() },
+            |_, _| (false, None),
+        ).await.unwrap();
+        assert_eq!(res_both.outcome, NodeNpmUninstallOutcome::AmbiguousInstall);
+
+        // 4. WinGet ConfirmedAbsent + valid MSI -> runs msiexec, cleans npm, sets restart_recommended if still on PATH
+        let call_count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let cc = call_count.clone();
+        let cleanup_called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cl_c = cleanup_called.clone();
+        let res_msi = run_node_npm_uninstall_with(
+            true,
+            true,
+            NodeNpmUninstallOptions::default(),
+            &lock,
+            move || {
+                let n = cc.fetch_add(1, Ordering::SeqCst);
+                let p = if n == 0 { installed_prereq.clone() } else { absent_prereq.clone() };
+                async move { p }
+            },
+            |_, _| async {
+                Ok(WingetCommandOutput {
+                    exit_code: Some(WINGET_EXIT_NO_APPLICATIONS_FOUND),
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    timed_out: false,
+                })
+            },
+            || async {
+                Ok(vec![MsiUninstallRegistryEntry {
+                    subkey_name: "{11111111-2222-3333-4444-555555555555}".to_string(),
+                    display_name: Some("Node.js".to_string()),
+                    publisher: Some("Node.js Foundation".to_string()),
+                    windows_installer: Some(1),
+                    uninstall_string: Some("MsiExec.exe /I{11111111-2222-3333-4444-555555555555}".to_string()),
+                    quiet_uninstall_string: None,
+                    install_location: Some(r"C:\Program Files\nodejs".to_string()),
+                }])
+            },
+            |guid, _| async move {
+                assert_eq!(guid, "{11111111-2222-3333-4444-555555555555}");
+                Ok(WingetCommandOutput {
+                    exit_code: Some(MSI_EXIT_SUCCESS),
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    timed_out: false,
+                })
+            },
+            move |_, opts| {
+                assert!(opts.clean_global_npm);
+                assert!(!opts.clean_npm_cache_and_packages);
+                cl_c.store(true, Ordering::SeqCst);
+                (true, None)
+            },
+        ).await.unwrap();
+        assert_eq!(res_msi.outcome, NodeNpmUninstallOutcome::Uninstalled);
+        assert_eq!(res_msi.method, "msi");
+        assert!(res_msi.npm_cleaned);
+        assert!(!res_msi.restart_recommended);
+        assert!(cleanup_called.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn test_cleanup_user_npm_artifacts_boundaries_and_preserves_other_packages() {
+        let tmp = tempfile::tempdir().unwrap();
+        let roaming = tmp.path().join("Roaming");
+        let local = tmp.path().join("Local");
+        let npm_dir = roaming.join("npm");
+        let codex_dir = npm_dir.join("node_modules").join("@openai").join("codex");
+        let npm_pkg_dir = npm_dir.join("node_modules").join("npm");
+        let roaming_cache = roaming.join("npm-cache");
+        let local_cache = local.join("npm-cache");
+        std::fs::create_dir_all(&codex_dir).unwrap();
+        std::fs::create_dir_all(&npm_pkg_dir).unwrap();
+        std::fs::create_dir_all(&roaming_cache).unwrap();
+        std::fs::create_dir_all(&local_cache).unwrap();
+        std::fs::write(npm_dir.join("npm.cmd"), "echo npm").unwrap();
+        std::fs::write(npm_dir.join("npx.cmd"), "echo npx").unwrap();
+        std::fs::write(npm_pkg_dir.join("index.js"), "npm").unwrap();
+        std::fs::write(codex_dir.join("index.js"), "codex").unwrap();
+
+        // 1. Custom prefix outside %APPDATA%\npm is rejected
+        let custom_prefix = tmp.path().join("CustomNpm");
+        std::fs::create_dir_all(&custom_prefix).unwrap();
+        let (cleaned_custom, detail_custom) = cleanup_user_npm_artifacts_with_roots(
+            Some(&custom_prefix),
+            Some(&roaming),
+            Some(&local),
+            NodeNpmUninstallOptions {
+                clean_global_npm: true,
+                clean_npm_cache_and_packages: false,
+            },
+        );
+        assert!(!cleaned_custom);
+        assert!(detail_custom.unwrap().contains("outside"));
+        assert!(npm_dir.join("npm.cmd").exists());
+
+        // 2. clean_global_npm=true deletes only npm shims and node_modules/npm, preserving @openai/codex
+        let (cleaned_default, detail_default) = cleanup_user_npm_artifacts_with_roots(
+            Some(&npm_dir),
+            Some(&roaming),
+            Some(&local),
+            NodeNpmUninstallOptions {
+                clean_global_npm: true,
+                clean_npm_cache_and_packages: false,
+            },
+        );
+        assert!(cleaned_default);
+        assert!(detail_default.is_none());
+        assert!(!npm_dir.join("npm.cmd").exists());
+        assert!(!npm_dir.join("npx.cmd").exists());
+        assert!(!npm_pkg_dir.exists());
+        assert!(codex_dir.join("index.js").exists());
+        assert!(local_cache.exists());
+
+        // 3. clean_npm_cache_and_packages=true removes %APPDATA%\npm and both caches
+        let (cleaned_all, detail_all) = cleanup_user_npm_artifacts_with_roots(
+            Some(&npm_dir),
+            Some(&roaming),
+            Some(&local),
+            NodeNpmUninstallOptions {
+                clean_global_npm: true,
+                clean_npm_cache_and_packages: true,
+            },
+        );
+        assert!(cleaned_all);
+        assert!(detail_all.is_none());
+        assert!(!npm_dir.exists());
+        assert!(!roaming_cache.exists());
+        assert!(!local_cache.exists());
+    }
+
+    #[test]
+    fn test_save_dsh_api_key_validation_redaction_and_persistence() {
+        let _lock = TEST_OVERRIDE_LOCK.lock().unwrap();
+        let temp_dir = tempfile::tempdir().unwrap();
+        let state_file = temp_dir.path().join("cli_tools_state.json");
+        set_state_file_override(Some(state_file.clone()));
+        struct CleanupGuard;
+        impl Drop for CleanupGuard {
+            fn drop(&mut self) {
+                set_state_file_override(None);
+            }
+        }
+        let _guard = CleanupGuard;
+
+        // 1. Reject reserved/system env var names without mutating state or calling callbacks
+        for blocked in ["PATH", "path", "COMSPEC", "SystemRoot", "TEMP", "USERPROFILE", "CODEX_HOME", "HTTP_PROXY"] {
+            let called = std::sync::atomic::AtomicBool::new(false);
+            let err = save_dsh_api_key_with(
+                blocked,
+                "sk-secret-123456",
+                |_, _| {
+                    called.store(true, Ordering::SeqCst);
+                    Ok(())
+                },
+                |_, _| {
+                    called.store(true, Ordering::SeqCst);
+                },
+            )
+            .unwrap_err();
+            assert!(err.contains("reserved"));
+            assert!(!called.load(Ordering::SeqCst));
+            assert!(!state_file.exists());
+        }
+
+        // 2. Reject invalid syntax or empty key
+        assert!(validate_dsh_api_key_env_name("").is_err());
+        assert!(validate_dsh_api_key_env_name("123_BAD").is_err());
+        assert!(validate_dsh_api_key_env_name("BAD-NAME").is_err());
+        assert!(save_dsh_api_key_with("DEEPSEEK_API_KEY", "   ", |_, _| Ok(()), |_, _| {}).is_err());
+
+        // 3. Valid save persists env var name in state, sets process env, and calls persist
+        let secret = "sk-test-secret-abcdef";
+        let persisted_pair = std::sync::Mutex::new(None::<(String, String)>);
+        let process_pair = std::sync::Mutex::new(None::<(String, String)>);
+        let ok_res = save_dsh_api_key_with(
+            "deepseek_api_key",
+            &format!("  {secret}  "),
+            |k, v| {
+                *persisted_pair.lock().unwrap() = Some((k.to_string(), v.to_string()));
+                Ok(())
+            },
+            |k, v| {
+                *process_pair.lock().unwrap() = Some((k.to_string(), v.to_string()));
+            },
+        )
+        .unwrap();
+        assert_eq!(ok_res.env_var_name, "DEEPSEEK_API_KEY");
+        assert!(ok_res.persisted);
+        assert!(ok_res.warning.is_none());
+        assert_eq!(
+            persisted_pair.lock().unwrap().as_ref().unwrap(),
+            &("DEEPSEEK_API_KEY".to_string(), secret.to_string())
+        );
+        assert_eq!(
+            process_pair.lock().unwrap().as_ref().unwrap(),
+            &("DEEPSEEK_API_KEY".to_string(), secret.to_string())
+        );
+        assert_eq!(effective_dsh_api_key_env_var(), "DEEPSEEK_API_KEY");
+
+        // 4. Persistence failure must redact raw secret in warning
+        let fail_res = save_dsh_api_key_with(
+            "CUSTOM_DSH_KEY",
+            secret,
+            |_, _| Err(format!("registry write failed for value {secret}")),
+            |_, _| {},
+        )
+        .unwrap();
+        assert_eq!(fail_res.env_var_name, "CUSTOM_DSH_KEY");
+        assert!(!fail_res.persisted);
+        let warning = fail_res.warning.unwrap();
+        assert!(!warning.contains(secret));
+        assert!(warning.contains("[REDACTED_SECRET]"));
+        assert_eq!(effective_dsh_api_key_env_var(), "CUSTOM_DSH_KEY");
     }

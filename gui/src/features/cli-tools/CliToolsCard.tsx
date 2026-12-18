@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { tauriCliToolsClient, type CliToolsClient } from "./client";
 import { useCliToolsTranslation } from "./i18n";
 import {
@@ -59,6 +59,15 @@ export default function CliToolsCard({
     display_name: string;
   } | null>(null);
 
+  const [dshEnvVarName, setDshEnvVarName] = useState("DEEPSEEK_API_KEY");
+  const [dshEnvVarDirty, setDshEnvVarDirty] = useState(false);
+  const [dshApiKeyInput, setDshApiKeyInput] = useState("");
+  const [savingDshApiKey, setSavingDshApiKey] = useState(false);
+  const [dshApiKeyFeedback, setDshApiKeyFeedback] = useState<{
+    type: "success" | "warning" | "error";
+    message: string;
+  } | null>(null);
+
   const fetchTools = useCallback(async (preserveError = false) => {
     if (hasNpmTools) {
       try {
@@ -78,6 +87,10 @@ export default function CliToolsCard({
       try {
         const auth = await client.getCliAuthStatus();
         setAuthStatus(auth ?? []);
+        const dshAuth = (auth ?? []).find((a) => a.name === "dsh");
+        if (dshAuth?.dsh_api_key_env_var && !dshEnvVarDirty) {
+          setDshEnvVarName(dshAuth.dsh_api_key_env_var);
+        }
       } catch {
         // ignore
       }
@@ -330,6 +343,46 @@ export default function CliToolsCard({
       setError(String(e));
     } finally {
       setLaunchingAuth(null);
+    }
+  };
+
+  const handleSaveDshApiKey = async () => {
+    if (!client.saveDshApiKey) return;
+    const trimmedKey = dshApiKeyInput.trim();
+    const trimmedEnv = dshEnvVarName.trim().toUpperCase();
+    if (!trimmedEnv || !trimmedKey) return;
+    try {
+      setSavingDshApiKey(true);
+      setDshApiKeyFeedback(null);
+      const res = await client.saveDshApiKey(trimmedEnv, trimmedKey);
+      setDshApiKeyInput("");
+      setDshEnvVarName(res.env_var_name);
+      setDshEnvVarDirty(false);
+      setDshApiTestResult(null);
+      try {
+        const refreshedAuth = await client.getCliAuthStatus(true);
+        setAuthStatus(refreshedAuth ?? []);
+      } catch {
+        // ignore
+      }
+      if (res.persisted) {
+        setDshApiKeyFeedback({
+          type: "success",
+          message: t("cliTools.dshApiKeySaved") || "API key saved",
+        });
+      } else {
+        setDshApiKeyFeedback({
+          type: "warning",
+          message: res.warning || t("cliTools.dshApiKeySavedSessionOnly") || "Saved for current session",
+        });
+      }
+    } catch (e: unknown) {
+      setDshApiKeyFeedback({
+        type: "error",
+        message: String(e),
+      });
+    } finally {
+      setSavingDshApiKey(false);
     }
   };
 
@@ -694,6 +747,121 @@ export default function CliToolsCard({
                           }${dshApiTestResult.http_status ? ` (HTTP ${dshApiTestResult.http_status})` : ""}`
                         : t("cliTools.dshApiNotTested")}
                     </div>
+                    {client.saveDshApiKey && (
+                      <div
+                        data-testid="dsh-api-key-form"
+                        style={{
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 6,
+                          marginTop: 6,
+                          padding: "8px 10px",
+                          background: "#f6f8fa",
+                          border: "1px solid #d0d7de",
+                          borderRadius: 6,
+                        }}
+                      >
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                          <label
+                            htmlFor="dsh-api-key-env-input"
+                            style={{ fontSize: 11, fontWeight: 600, color: "#1f2937", minWidth: 80 }}
+                          >
+                            {t("cliTools.dshApiKeyEnvVarLabel")}
+                          </label>
+                          <input
+                            id="dsh-api-key-env-input"
+                            type="text"
+                            data-testid="dsh-api-key-env-input"
+                            aria-label={t("cliTools.dshApiKeyEnvVarLabel")}
+                            value={dshEnvVarName}
+                            onChange={(e) => {
+                              setDshEnvVarName(e.target.value.toUpperCase());
+                              setDshEnvVarDirty(true);
+                              setDshApiKeyFeedback(null);
+                            }}
+                            placeholder="DEEPSEEK_API_KEY"
+                            spellCheck={false}
+                            disabled={savingDshApiKey}
+                            style={{
+                              width: 240,
+                              padding: "4px 8px",
+                              fontSize: 11,
+                              fontFamily: "var(--font-mono, monospace)",
+                              background: "#fff",
+                              color: "#1f2937",
+                              border: "1px solid #d0d7de",
+                              borderRadius: 4,
+                              outline: "none",
+                            }}
+                          />
+                        </div>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                          <label
+                            htmlFor="dsh-api-key-input"
+                            style={{ fontSize: 11, fontWeight: 600, color: "#1f2937", minWidth: 80 }}
+                          >
+                            {t("cliTools.dshApiKeyInputLabel")}
+                          </label>
+                          <input
+                            id="dsh-api-key-input"
+                            type="password"
+                            data-testid="dsh-api-key-input"
+                            aria-label={t("cliTools.dshApiKeyInputLabel")}
+                            value={dshApiKeyInput}
+                            onChange={(e) => {
+                              setDshApiKeyInput(e.target.value);
+                              setDshApiKeyFeedback(null);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                void handleSaveDshApiKey();
+                              }
+                            }}
+                            placeholder="sk-..."
+                            spellCheck={false}
+                            disabled={savingDshApiKey}
+                            style={{
+                              width: 240,
+                              padding: "4px 8px",
+                              fontSize: 11,
+                              fontFamily: "var(--font-mono, monospace)",
+                              background: "#fff",
+                              color: "#1f2937",
+                              border: "1px solid #d0d7de",
+                              borderRadius: 4,
+                              outline: "none",
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            data-testid="btn-save-dsh-api-key"
+                            style={{ fontSize: 11, padding: "4px 10px" }}
+                            onClick={() => void handleSaveDshApiKey()}
+                            disabled={savingDshApiKey || !dshApiKeyInput.trim() || !dshEnvVarName.trim()}
+                          >
+                            {savingDshApiKey ? "..." : t("cliTools.dshApiKeySaveBtn")}
+                          </button>
+                        </div>
+                        {dshApiKeyFeedback && (
+                          <div
+                            data-testid="dsh-api-key-feedback"
+                            style={{
+                              fontSize: 11,
+                              color:
+                                dshApiKeyFeedback.type === "error"
+                                  ? "#cf222e"
+                                  : dshApiKeyFeedback.type === "warning"
+                                  ? "#9a6700"
+                                  : "#1a7f37",
+                            }}
+                          >
+                            {dshApiKeyFeedback.message}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
                 {auth?.message && (

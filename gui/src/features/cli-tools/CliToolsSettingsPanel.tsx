@@ -1,4 +1,3 @@
-import React from "react";
 import type { CliToolsClient } from "./client";
 import CliToolsCard from "./CliToolsCard";
 import { NodePrerequisitesCard } from "./NodePrerequisitesCard";

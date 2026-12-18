@@ -1,3 +1,14 @@
+## v0.28.8 — 2026-12-18
+
+### Antigravity Autocode Permission Mode & Hook Diagnostics
+- Adds per-plan-file permission mode switching (Normal / Turbo) in Antigravity Autocode with workspace-scoped permission management, previous-state preservation/restoration, and pre-run verification.
+- Adds Hook conflict scanning (detecting `PreToolUse` hooks that prompt for approval across tools) independently from the permission preset state and surfaces conflict status in the toggle tooltip.
+
+### CLI Tools & Node.js Environment
+- Adds DeepSeek Harness API key and environment variable configuration (`save_dsh_api_key`) directly in the CLI Tools card.
+- Adds confirmed Node.js & npm uninstall support (`run_node_npm_uninstall`) and synchronizes the modular `cli-tools` implementation.
+- Improves Antigravity CLI (`agy.exe`) PATH discovery with bounded traversal and installation support.
+
 ## v0.28.7 — 2026-12-11
 
 ### Gateway API Settings Modularization

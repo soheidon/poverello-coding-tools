@@ -12,8 +12,41 @@ import type {
   ActivePlanContext,
   ProjectRegistryView,
   WorkflowRoleAssignmentView,
+  AntigravityPermissionModesSnapshot,
+  AntigravityPermissionToggleResult,
 } from "../types";
 import { reviewersToPolicy } from "./ExternalReviewCard";
+
+function normalizeRepoKeyClient(raw: string): string {
+  let clean = raw.trim().replace(/^\\\\\?\\/, "").replace(/\\/g, "/").replace(/\/+$/, "");
+  if (/^[a-zA-Z]:/.test(clean)) {
+    clean = clean.toLowerCase();
+  }
+  return clean;
+}
+
+function normalizePlanRelKeyClient(raw: string): string {
+  return raw.trim().replace(/\\/g, "/").replace(/^\.\//, "").replace(/^\/+/, "");
+}
+
+function isPlanAutoApproveEnabled(
+  snapshot: AntigravityPermissionModesSnapshot | null,
+  repoRoot?: string | null,
+  planPath?: string | null,
+): boolean {
+  if (!snapshot || !repoRoot || !planPath) return false;
+  const repoKey = normalizeRepoKeyClient(repoRoot);
+  const relKey = normalizePlanRelKeyClient(planPath);
+  const exactKey = `${repoKey}|${relKey}`;
+  if (Object.prototype.hasOwnProperty.call(snapshot.plans, exactKey)) {
+    return !!snapshot.plans[exactKey];
+  }
+  const lowerKey = `${repoKey}|${relKey.toLowerCase()}`;
+  if (Object.prototype.hasOwnProperty.call(snapshot.plans, lowerKey)) {
+    return !!snapshot.plans[lowerKey];
+  }
+  return false;
+}
 
 export interface PlanFileManagerCardProps {
   repoPath?: string | null;
@@ -157,6 +190,14 @@ export default function PlanFileManagerCard({
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
+  const [permissionModes, setPermissionModes] = useState<AntigravityPermissionModesSnapshot | null>(null);
+  const [busyPermissionSlots, setBusyPermissionSlots] = useState<Record<string, boolean>>({});
+  const [pendingTargetMode, setPendingTargetMode] = useState<Record<string, boolean>>({});
+  const [permissionToast, setPermissionToast] = useState<{
+    type: "success" | "info" | "error";
+    text: string;
+  } | null>(null);
+  const permissionToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [configuredRoot, setConfiguredRoot] = useState<string | null>(repoPath ?? null);
   const [locationLoaded, setLocationLoaded] = useState<boolean>(!!repoPath);
   const [selectedPlanRepoRoot, setSelectedPlanRepoRoot] = useState<string | null>(null);
@@ -241,6 +282,127 @@ export default function PlanFileManagerCard({
       window.removeEventListener("poverello:project-registry-updated", onRegistryUpdated);
     };
   }, [surface]);
+
+  const showPermissionToast = useCallback(
+    (type: "success" | "info" | "error", text: string) => {
+      if (permissionToastTimerRef.current) {
+        clearTimeout(permissionToastTimerRef.current);
+      }
+      setPermissionToast({ type, text });
+      permissionToastTimerRef.current = setTimeout(() => {
+        setPermissionToast(null);
+        permissionToastTimerRef.current = null;
+      }, 3500);
+    },
+    [],
+  );
+
+  const loadAntigravityPermissionModes = useCallback(async () => {
+    if (surface !== "antigravity") return;
+    try {
+      const snap = await invoke<AntigravityPermissionModesSnapshot | undefined>(
+        "get_antigravity_plan_permission_modes",
+      );
+      if (snap && typeof snap === "object" && snap.plans) {
+        setPermissionModes(snap);
+      }
+    } catch {
+      // Backward-compatible fallback: treat missing/unreadable state as all OFF.
+    }
+  }, [surface]);
+
+  useEffect(() => {
+    if (surface !== "antigravity") return;
+    void loadAntigravityPermissionModes();
+    return () => {
+      if (permissionToastTimerRef.current) {
+        clearTimeout(permissionToastTimerRef.current);
+      }
+    };
+  }, [surface, loadAntigravityPermissionModes, registryView]);
+
+  const handleTogglePlanPermissionMode = useCallback(
+    async (slotId: string, repoRoot: string | null, planPath: string | null) => {
+      if (surface !== "antigravity" || !repoRoot || !planPath) return;
+      if (busyPermissionSlots[slotId]) return;
+      const currentEnabled = isPlanAutoApproveEnabled(permissionModes, repoRoot, planPath);
+      const nextEnabled = !currentEnabled;
+
+      setBusyPermissionSlots((prev) => ({ ...prev, [slotId]: true }));
+      setPendingTargetMode((prev) => ({ ...prev, [slotId]: nextEnabled }));
+      setError(null);
+
+      try {
+        const res = await invoke<AntigravityPermissionToggleResult>(
+          "set_antigravity_plan_permission_mode",
+          {
+            repoRoot,
+            planPath,
+            projectId: registryView ? slotId : null,
+            enabled: nextEnabled,
+          },
+        );
+        if (res?.snapshot) {
+          setPermissionModes(res.snapshot);
+        } else {
+          await loadAntigravityPermissionModes();
+        }
+        if (res?.enabled) {
+          if (res.reflection_status === "verified") {
+            showPermissionToast(
+              "success",
+              t("planManager.permissionToggle.switchedToOnVerified") ||
+                "自動承認モードに切り替えました",
+            );
+          } else if (res.reflection_status === "restart_required") {
+            showPermissionToast(
+              "info",
+              t("planManager.permissionToggle.switchedToOnRestartRequired") ||
+                "自動承認モードの設定を保存しました（反映にはAntigravityの再起動が必要です）",
+            );
+          } else {
+            showPermissionToast(
+              "info",
+              t("planManager.permissionToggle.switchedToOnUnconfirmed") ||
+                "自動承認モードの設定を保存しました（Antigravityへの反映を確認してください）",
+            );
+          }
+        } else {
+          showPermissionToast(
+            "success",
+            t("planManager.permissionToggle.switchedToOff") ||
+              "通常承認モードに切り替えました",
+          );
+        }
+      } catch (e) {
+        await loadAntigravityPermissionModes();
+        const failedMsg =
+          t("planManager.permissionToggle.switchFailed") || "権限設定の変更に失敗しました";
+        showPermissionToast("error", failedMsg);
+        setError(`${failedMsg}: ${String(e)}`);
+      } finally {
+        setBusyPermissionSlots((prev) => {
+          const next = { ...prev };
+          delete next[slotId];
+          return next;
+        });
+        setPendingTargetMode((prev) => {
+          const next = { ...prev };
+          delete next[slotId];
+          return next;
+        });
+      }
+    },
+    [
+      surface,
+      busyPermissionSlots,
+      permissionModes,
+      registryView,
+      loadAntigravityPermissionModes,
+      showPermissionToast,
+      t,
+    ],
+  );
 
   const handleResolveMigrationConflict = async (
     conflictId: string,
@@ -1306,12 +1468,81 @@ export default function PlanFileManagerCard({
       data-testid="plan-manager-card"
       data-pinned-plan={pinnedWorkflowTarget?.plan_path ?? undefined}
     >
-      {/* Action / Error Messages */}
+      {/* Action / Permission Toast / Error Messages */}
+      {permissionToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="antigravity-permission-toast"
+          style={{
+            padding: "6px 10px",
+            marginBottom: 8,
+            borderRadius: 6,
+            fontSize: 12,
+            backgroundColor:
+              permissionToast.type === "error"
+                ? "#fef2f2"
+                : permissionToast.type === "info"
+                  ? "#eff6ff"
+                  : "#ecfdf5",
+            color:
+              permissionToast.type === "error"
+                ? "#991b1b"
+                : permissionToast.type === "info"
+                  ? "#1e40af"
+                  : "#065f46",
+            border:
+              permissionToast.type === "error"
+                ? "1px solid #fecaca"
+                : permissionToast.type === "info"
+                  ? "1px solid #bfdbfe"
+                  : "1px solid #a7f3d0",
+          }}
+        >
+          {permissionToast.text}
+        </div>
+      )}
       {actionMessage && (
         <div style={{ padding: "6px 10px", marginBottom: 8, backgroundColor: "#ecfdf5", color: "#065f46", borderRadius: 6, fontSize: 12 }}>
           {actionMessage}
         </div>
       )}
+      {surface === "antigravity" && permissionModes?.hook_conflict && permissionModes.hook_conflict.status !== "none" && (() => {
+        const hc = permissionModes.hook_conflict!;
+        const isConflict = hc.status === "conflict_detected";
+        const detectedLabels = hc.conflicts
+          .map((c) => c.plugin_name ? (c.version ? `${c.plugin_name} v${c.version}` : c.plugin_name) : c.source_kind)
+          .filter((v, idx, arr) => arr.indexOf(v) === idx)
+          .join(", ");
+        return (
+          <div
+            role="alert"
+            data-testid="antigravity-hook-conflict-banner"
+            style={{
+              padding: "6px 10px",
+              marginBottom: 8,
+              borderRadius: 6,
+              fontSize: 12,
+              backgroundColor: isConflict ? "#fff7ed" : "#fefce8",
+              color: isConflict ? "#9a3412" : "#854d0e",
+              border: isConflict ? "1px solid #fdba74" : "1px solid #fde047",
+            }}
+          >
+            <div>
+              {isConflict
+                ? t("planManager.permissionToggle.hookConflictBanner") ||
+                  "承認要求を発生させるHookが検出されています。"
+                : t("planManager.permissionToggle.hookUnverifiedBanner") ||
+                  "静的検証できない未知の PreToolUse Hook が検出されています。"}
+            </div>
+            {detectedLabels && (
+              <div style={{ marginTop: 2, fontWeight: 600 }}>
+                {`${t("planManager.permissionToggle.hookDetectedPlugin") || "検出されたプラグイン"}：${detectedLabels}`}
+              </div>
+            )}
+          </div>
+        );
+      })()}
       {error && (
         <div style={{ padding: "6px 10px", marginBottom: 8, backgroundColor: "#fef2f2", color: "#991b1b", borderRadius: 6, fontSize: 12 }}>
           {error}
@@ -1600,6 +1831,65 @@ export default function PlanFileManagerCard({
                   </div>
                 )}
               </div>
+
+              {/* Antigravity Permission Mode Toggle Switch (between path field and Select Plan button) */}
+              {surface === "antigravity" && (() => {
+                const isAutoApprove = isPlanAutoApproveEnabled(permissionModes, slotRepo, slotRel);
+                const isBusy = !!busyPermissionSlots[slot.slot_id];
+                const hookConflict = permissionModes?.hook_conflict;
+                const hookStatus = hookConflict?.status ?? "none";
+                const detectedPlugins = (hookConflict?.conflicts ?? [])
+                  .map((c) => (c.plugin_name ? (c.version ? `${c.plugin_name} v${c.version}` : c.plugin_name) : c.source_kind))
+                  .filter((v, idx, arr) => arr.indexOf(v) === idx)
+                  .join(", ");
+                const modeLine = isAutoApprove
+                  ? t("planManager.permissionToggle.modeLineOn") || "権限モード：Turbo"
+                  : t("planManager.permissionToggle.modeLineOff") || "権限モード：通常";
+                const conflictLine =
+                  hookStatus === "conflict_detected"
+                    ? t("planManager.permissionToggle.hookConflictDetected") || "承認要求との競合：あり"
+                    : hookStatus === "unverified"
+                      ? t("planManager.permissionToggle.hookConflictUnverified") || "承認要求との競合：未検証（未知のHook）"
+                      : t("planManager.permissionToggle.hookConflictNone") || "承認要求との競合：検出されていません";
+                const pluginLine =
+                  hookStatus !== "none" && detectedPlugins
+                    ? `${t("planManager.permissionToggle.hookDetectedPlugin") || "検出されたプラグイン"}：${detectedPlugins}`
+                    : null;
+                const actionLine = isAutoApprove
+                  ? t("planManager.permissionToggle.clickToOff") || "クリックして通常承認モードに切り替え"
+                  : t("planManager.permissionToggle.clickToOn") || "クリックして自動承認モードに切り替え";
+                const tooltipText = isBusy
+                  ? pendingTargetMode[slot.slot_id]
+                    ? t("planManager.permissionToggle.switchingToOn") ||
+                      "自動承認モードに切り替え中..."
+                    : t("planManager.permissionToggle.switchingToOff") ||
+                      "通常承認モードに切り替え中..."
+                  : [modeLine, conflictLine, pluginLine, actionLine].filter(Boolean).join("\n");
+                return (
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={isAutoApprove}
+                    aria-busy={isBusy}
+                    aria-label={tooltipText}
+                    title={tooltipText}
+                    disabled={!slotRepo || !slotRel || isBusy}
+                    data-testid={`antigravity-permission-toggle-${slot.slot_id}`}
+                    className={`plan-permission-toggle ${isAutoApprove ? "is-on" : ""} ${isBusy ? "is-busy" : ""}`.trim()}
+                    onClick={() => void handleTogglePlanPermissionMode(slot.slot_id, slotRepo ?? null, slotRel ?? null)}
+                  >
+                    <span className="plan-permission-toggle-knob" aria-hidden="true" />
+                    <span
+                      data-testid={`antigravity-permission-label-${slot.slot_id}`}
+                      className="plan-permission-toggle-text"
+                    >
+                      {isAutoApprove
+                        ? t("planManager.permissionToggle.labelOn") || "Turbo"
+                        : t("planManager.permissionToggle.labelOff") || "通常"}
+                    </span>
+                  </button>
+                );
+              })()}
 
               {/* Plan File Picker Button (no leading icon) */}
               <button

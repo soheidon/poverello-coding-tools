@@ -237,7 +237,7 @@ pub fn default_antigravity_cli_exe_path() -> Option<PathBuf> {
 /// from exact `agy.exe` entries in the current process PATH.
 pub(super) const ANTIGRAVITY_PATH_CANDIDATE_LIMIT: usize = 128;
 
-pub(super) fn resolve_antigravity_cli_exe_path() -> Option<PathBuf> {
+pub fn resolve_antigravity_cli_exe_path() -> Option<PathBuf> {
     resolve_antigravity_cli_exe_path_from(
         default_antigravity_cli_exe_path().as_deref(),
         std::env::var_os("PATH").as_deref(),
@@ -270,7 +270,7 @@ pub(super) fn resolve_antigravity_cli_exe_path_from(
     None
 }
 
-pub(super) fn validate_antigravity_cli_exe_path(agy_path: Option<&Path>) -> Result<PathBuf, String> {
+pub fn validate_antigravity_cli_exe_path(agy_path: Option<&Path>) -> Result<PathBuf, String> {
     #[cfg(windows)]
     use std::os::windows::fs::MetadataExt;
 

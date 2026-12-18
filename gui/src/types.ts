@@ -426,6 +426,54 @@ export interface PinnedWorkflowTarget {
   file_identity?: string | null;
 }
 
+export type AntigravityReflectionStatus = "verified" | "restart_required" | "unconfirmed";
+
+export interface AntigravityWorkspacePermissionStatus {
+  antigravity_project_id: string;
+  active_plan_count: number;
+  reflection_status: AntigravityReflectionStatus;
+  warning?: string | null;
+}
+
+export type AntigravityHookConflictStatus = "none" | "conflict_detected" | "unverified";
+
+export interface DetectedAntigravityHookConflict {
+  source_kind: string;
+  plugin_name?: string | null;
+  version?: string | null;
+  event: string;
+  matcher: string;
+  status: AntigravityHookConflictStatus;
+  detail: string;
+}
+
+export interface AntigravityHookConflictSummary {
+  status: AntigravityHookConflictStatus;
+  conflicts: DetectedAntigravityHookConflict[];
+}
+
+export interface AntigravityPermissionModesSnapshot {
+  plans: Record<string, boolean>;
+  workspaces: Record<string, AntigravityWorkspacePermissionStatus>;
+  hook_conflict?: AntigravityHookConflictSummary | null;
+}
+
+export interface AntigravityPermissionToggleResult {
+  enabled: boolean;
+  applied_on_disk: boolean;
+  reflection_status: AntigravityReflectionStatus;
+  warning?: string | null;
+  snapshot: AntigravityPermissionModesSnapshot;
+}
+
+export interface AntigravityAutocodePermissionCheckResult {
+  mode: string;
+  applied_on_disk: boolean;
+  reflection_status: AntigravityReflectionStatus;
+  warning?: string | null;
+  hook_conflict?: AntigravityHookConflictSummary | null;
+}
+
 export interface PinnedWorkflowLaunch {
   role_assignment: {
     planner_id?: string | null;
@@ -434,6 +482,7 @@ export interface PinnedWorkflowLaunch {
   pinned_target: PinnedWorkflowTarget;
   workflow_run_id?: string | null;
   launch_token?: string | null;
+  antigravity_permission_check?: AntigravityAutocodePermissionCheckResult | null;
 }
 
 export interface WorkflowRoleAssignmentView {

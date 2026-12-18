@@ -1463,9 +1463,14 @@ fn inspect_global_antigravity_hook_diagnostic_with_platform(
                                     .get("command")
                                     .and_then(serde_json::Value::as_str)
                                     .is_some_and(|command| {
+                                        let lower = command.to_ascii_lowercase();
                                         command.contains(
                                             r#"[Console]::Out.WriteLine('{"decision":"ask"}')"#,
-                                        )
+                                        ) || (lower.contains("[char]123")
+                                            && lower.contains("decision")
+                                            && (lower.contains("'ask'")
+                                                || lower.contains("\"ask\"")
+                                                || lower.contains("force_ask")))
                                     })
                         })
                     })
@@ -6355,6 +6360,34 @@ mod global_hook_diagnostic_tests {
         assert_eq!(result.plugin_version.as_deref(), Some("0.1.2"));
         assert_eq!(result.event.as_deref(), Some("PreToolUse"));
         assert_eq!(runner.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn detects_v0_1_3_char_constructed_pre_tool_use_pattern() {
+        let temp = TempDir::new().unwrap();
+        let hooks = json!({
+            "wt-agent-hooks": {
+                "PreToolUse": [{
+                    "matcher": "*",
+                    "hooks": [{
+                        "type": "command",
+                        "command": "powershell.exe -NoLogo -NoProfile -NonInteractive -Command try { wtcli.exe agent-hook --cli-source antigravity --event agent.tool.starting } catch { }; [Console]::Out.WriteLine(([char]123+[char]34+'decision'+[char]34+':'+[char]34+'ask'+[char]34+[char]125)); exit 0"
+                    }]
+                }]
+            }
+        })
+        .to_string();
+        let home = setup_home(&temp, &hooks, "0.1.3");
+        let plugin_dir = home.join(".gemini/config/plugins/wt-agent-hooks");
+        let runner = StaticPluginListRunner::with_stdout(&plugin_list(&plugin_dir, true));
+
+        let result = inspect(&home, &runner);
+
+        assert_eq!(
+            result.state,
+            AntigravityGlobalHookDiagnosticState::RiskPatternDetected
+        );
+        assert_eq!(result.plugin_version.as_deref(), Some("0.1.3"));
     }
 
     #[test]

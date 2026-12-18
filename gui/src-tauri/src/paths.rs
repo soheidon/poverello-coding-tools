@@ -408,6 +408,17 @@ pub(crate) fn plan_run_journals_dir() -> PathBuf {
     user_data_dir().join("plan-run-journals")
 }
 
+pub(crate) fn antigravity_permission_modes_path() -> PathBuf {
+    user_data_dir().join("antigravity-permission-modes.json")
+}
+
+pub(crate) fn antigravity_config_dir() -> Result<PathBuf, String> {
+    let user_profile = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .map_err(|_| "Failed to resolve USERPROFILE or HOME environment variable".to_string())?;
+    Ok(PathBuf::from(user_profile).join(".gemini").join("config"))
+}
+
 // ---------------------------------------------------------------------------
 // Pure _for variants — testable with temp paths, no env var access
 // ---------------------------------------------------------------------------

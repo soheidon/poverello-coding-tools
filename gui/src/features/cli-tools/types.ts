@@ -82,6 +82,34 @@ export interface NodeWingetActionResult {
   detail: string | null;
 }
 
+export interface NodeNpmUninstallOptions {
+  clean_global_npm: boolean;
+  clean_npm_cache_and_packages: boolean;
+}
+
+export type NodeNpmUninstallOutcome =
+  | "uninstalled"
+  | "not_installed"
+  | "cancelled"
+  | "elevation_required"
+  | "ambiguous_install"
+  | "unsupported_install"
+  | "busy"
+  | "failed"
+  | "outcome_unknown";
+
+export interface NodeNpmUninstallResult {
+  outcome: NodeNpmUninstallOutcome;
+  exit_code: number | null;
+  method: string;
+  before_node_version: string | null;
+  before_npm_version: string | null;
+  npm_cleaned: boolean;
+  restart_recommended: boolean;
+  prerequisites: NodePrerequisiteStatus;
+  detail: string | null;
+}
+
 export type NpmUpdateCheckStatus =
   | "up_to_date"
   | "update_available"
@@ -177,6 +205,12 @@ export interface DshApiConnectionTestResult {
   message: string;
 }
 
+export interface DshApiKeySaveResult {
+  env_var_name: string;
+  persisted: boolean;
+  warning: string | null;
+}
+
 export interface AntigravityCliPreflightStatus {
   is_dev_channel: boolean;
   installed: boolean;
@@ -216,6 +250,7 @@ export interface CliAuthInfo {
   codex_home?: string | null;
   last_checked_at?: string | null;
   dsh_api_key_status?: "configured" | "not_configured" | "unknown" | null;
+  dsh_api_key_env_var?: string | null;
   dsh_account_status?: "credential_stored" | "signed_out" | "unknown" | null;
   dsh_api_connection_status?: "not_tested" | "unknown" | null;
   dsh_web_status?: "starting" | "running" | "port_conflict" | "stopped" | "unknown" | null;

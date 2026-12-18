@@ -2814,4 +2814,280 @@ describe("PlanFileManagerCard Component", () => {
       expect(screen.getByTestId("planner-role-group")).toBeInTheDocument();
     });
   });
+
+  describe("v0.28.8 Antigravity permission mode toggle", () => {
+    const registryWithTwoPlans = {
+      schema_version: 1,
+      projects: [
+        {
+          project_id: "proj_a",
+          display_name: "Repo A",
+          repo_root: "C:\\mock\\repo-a",
+          plan_paths: { antigravity: ".plan/a.md", codex: ".plan/a.md" },
+          created_unix: 1,
+          updated_unix: 1,
+        },
+        {
+          project_id: "proj_b",
+          display_name: "Repo B",
+          repo_root: "C:\\mock\\repo-b",
+          plan_paths: { antigravity: ".plan/b.md", codex: ".plan/b.md" },
+          created_unix: 1,
+          updated_unix: 1,
+        },
+      ],
+      pending_conflicts: [],
+      migrated_from_legacy: false,
+    };
+
+    it("renders toggle and current mode label between path field and select-plan button on antigravity only", async () => {
+      mockInvoke.mockImplementation((cmd: string) => {
+        if (cmd === "get_project_registry") return Promise.resolve(registryWithTwoPlans);
+        if (cmd === "get_antigravity_plan_permission_modes") {
+          return Promise.resolve({ plans: {}, workspaces: {} });
+        }
+        return Promise.resolve();
+      });
+
+      const { unmount } = render(
+        <LanguageContext.Provider value={{ lang: "ja", setLang: vi.fn() }}>
+          <PlanFileManagerCard surface="antigravity" />
+        </LanguageContext.Provider>
+      );
+
+      const rowA = await screen.findByTestId("project-plan-row-proj_a");
+      const pathA = screen.getByTestId("plan-path-container-proj_a");
+      const toggleA = screen.getByTestId("antigravity-permission-toggle-proj_a");
+      const labelA = screen.getByTestId("antigravity-permission-label-proj_a");
+      const selectA = screen.getByTestId("btn-select-plan-file-proj_a");
+
+      const children = Array.from(rowA.children);
+      expect(children.indexOf(pathA)).toBeLessThan(children.indexOf(toggleA));
+      expect(children.indexOf(toggleA)).toBeLessThan(children.indexOf(selectA));
+      expect(toggleA).toHaveAttribute("role", "switch");
+      expect(toggleA).toHaveAttribute("aria-checked", "false");
+      expect(toggleA).toContainElement(labelA);
+      expect(labelA).toHaveTextContent("planManager.permissionToggle.labelOff");
+      expect(toggleA).toHaveAttribute(
+        "title",
+        [
+          "planManager.permissionToggle.modeLineOff",
+          "planManager.permissionToggle.hookConflictNone",
+          "planManager.permissionToggle.clickToOn",
+        ].join("\n")
+      );
+
+      expect(screen.getByTestId("antigravity-permission-toggle-proj_b")).toBeInTheDocument();
+
+      unmount();
+
+      render(
+        <LanguageContext.Provider value={{ lang: "ja", setLang: vi.fn() }}>
+          <PlanFileManagerCard surface="codex" />
+        </LanguageContext.Provider>
+      );
+      await screen.findByTestId("project-plan-row-proj_a");
+      expect(screen.queryByTestId("antigravity-permission-toggle-proj_a")).not.toBeInTheDocument();
+    });
+
+    it("toggles ON with unconfirmed reflection toast, restores persisted state, and reverts on failure", async () => {
+      const user = userEvent.setup();
+      let persistedOn = false;
+      let shouldFail = false;
+
+      mockInvoke.mockImplementation((cmd: string, args?: any) => {
+        if (cmd === "get_project_registry") return Promise.resolve(registryWithTwoPlans);
+        if (cmd === "get_antigravity_plan_permission_modes") {
+          return Promise.resolve({
+            plans: persistedOn ? { "c:/mock/repo-a|.plan/a.md": true } : {},
+            workspaces: {},
+          });
+        }
+        if (cmd === "set_antigravity_plan_permission_mode") {
+          if (shouldFail) {
+            return Promise.reject("Existing Ask rule conflict");
+          }
+          persistedOn = !!args?.enabled;
+          return Promise.resolve({
+            enabled: persistedOn,
+            applied_on_disk: true,
+            reflection_status: "unconfirmed",
+            warning: null,
+            snapshot: {
+              plans: persistedOn ? { "c:/mock/repo-a|.plan/a.md": true } : {},
+              workspaces: {},
+            },
+          });
+        }
+        return Promise.resolve();
+      });
+
+      const { unmount } = render(
+        <LanguageContext.Provider value={{ lang: "ja", setLang: vi.fn() }}>
+          <PlanFileManagerCard surface="antigravity" />
+        </LanguageContext.Provider>
+      );
+
+      const toggleA = await screen.findByTestId("antigravity-permission-toggle-proj_a");
+      expect(toggleA).toHaveAttribute("aria-checked", "false");
+
+      await user.click(toggleA);
+
+      await waitFor(() => expect(toggleA).toHaveAttribute("aria-checked", "true"));
+      expect(screen.getByTestId("antigravity-permission-label-proj_a")).toHaveTextContent(
+        "planManager.permissionToggle.labelOn"
+      );
+      expect(toggleA).toHaveAttribute(
+        "title",
+        [
+          "planManager.permissionToggle.modeLineOn",
+          "planManager.permissionToggle.hookConflictNone",
+          "planManager.permissionToggle.clickToOff",
+        ].join("\n")
+      );
+      expect(screen.getByTestId("antigravity-permission-toast")).toHaveTextContent(
+        "planManager.permissionToggle.switchedToOnUnconfirmed"
+      );
+
+      // Re-mount restores persisted ON state
+      unmount();
+      render(
+        <LanguageContext.Provider value={{ lang: "ja", setLang: vi.fn() }}>
+          <PlanFileManagerCard surface="antigravity" />
+        </LanguageContext.Provider>
+      );
+      const toggleRestored = await screen.findByTestId("antigravity-permission-toggle-proj_a");
+      await waitFor(() => expect(toggleRestored).toHaveAttribute("aria-checked", "true"));
+
+      // Failure keeps actual state and shows failure toast
+      shouldFail = true;
+      await user.click(toggleRestored);
+      await waitFor(() =>
+        expect(screen.getByTestId("antigravity-permission-toast")).toHaveTextContent(
+          "planManager.permissionToggle.switchFailed"
+        )
+      );
+      expect(toggleRestored).toHaveAttribute("aria-checked", "true");
+    });
+
+    it("exposes aria-busy and switching tooltip while toggle request is in flight", async () => {
+      const user = userEvent.setup();
+      let resolveToggle!: (value: any) => void;
+      mockInvoke.mockImplementation((cmd: string) => {
+        if (cmd === "get_project_registry") return Promise.resolve(registryWithTwoPlans);
+        if (cmd === "get_antigravity_plan_permission_modes") {
+          return Promise.resolve({ plans: {}, workspaces: {} });
+        }
+        if (cmd === "set_antigravity_plan_permission_mode") {
+          return new Promise((resolve) => {
+            resolveToggle = resolve;
+          });
+        }
+        return Promise.resolve();
+      });
+
+      render(
+        <LanguageContext.Provider value={{ lang: "ja", setLang: vi.fn() }}>
+          <PlanFileManagerCard surface="antigravity" />
+        </LanguageContext.Provider>
+      );
+
+      const toggleA = await screen.findByTestId("antigravity-permission-toggle-proj_a");
+      await user.click(toggleA);
+
+      expect(toggleA).toHaveAttribute("aria-busy", "true");
+      expect(toggleA).toHaveAttribute("title", "planManager.permissionToggle.switchingToOn");
+      expect(toggleA).toBeDisabled();
+
+      resolveToggle({
+        enabled: true,
+        applied_on_disk: true,
+        reflection_status: "unconfirmed",
+        warning: null,
+        snapshot: { plans: { "c:/mock/repo-a|.plan/a.md": true }, workspaces: {} },
+      });
+
+      await waitFor(() => expect(toggleA).toHaveAttribute("aria-busy", "false"));
+      expect(toggleA).toHaveAttribute("aria-checked", "true");
+    });
+
+    it("separates hook conflict and unverified status in tooltip/banner while keeping toggle independent", async () => {
+      const user = userEvent.setup();
+      let persistedOn = false;
+      const conflictSummary = {
+        status: "conflict_detected",
+        conflicts: [
+          {
+            source_kind: "global_plugin",
+            plugin_name: "wt-agent-hooks",
+            version: "0.1.3",
+            event: "PreToolUse",
+            matcher: "*",
+            status: "conflict_detected",
+            detail: "emits ask",
+          },
+        ],
+      };
+
+      mockInvoke.mockImplementation((cmd: string, args?: any) => {
+        if (cmd === "get_project_registry") return Promise.resolve(registryWithTwoPlans);
+        if (cmd === "get_antigravity_plan_permission_modes") {
+          return Promise.resolve({
+            plans: persistedOn ? { "c:/mock/repo-a|.plan/a.md": true } : {},
+            workspaces: {},
+            hook_conflict: conflictSummary,
+          });
+        }
+        if (cmd === "set_antigravity_plan_permission_mode") {
+          persistedOn = !!args?.enabled;
+          return Promise.resolve({
+            enabled: persistedOn,
+            applied_on_disk: true,
+            reflection_status: "unconfirmed",
+            warning: null,
+            snapshot: {
+              plans: persistedOn ? { "c:/mock/repo-a|.plan/a.md": true } : {},
+              workspaces: {},
+              hook_conflict: conflictSummary,
+            },
+          });
+        }
+        return Promise.resolve();
+      });
+
+      render(
+        <LanguageContext.Provider value={{ lang: "ja", setLang: vi.fn() }}>
+          <PlanFileManagerCard surface="antigravity" />
+        </LanguageContext.Provider>
+      );
+
+      const banner = await screen.findByTestId("antigravity-hook-conflict-banner");
+      expect(banner).toHaveTextContent("planManager.permissionToggle.hookConflictBanner");
+      expect(banner).toHaveTextContent("wt-agent-hooks v0.1.3");
+
+      const toggleA = screen.getByTestId("antigravity-permission-toggle-proj_a");
+      expect(toggleA).toHaveAttribute(
+        "title",
+        [
+          "planManager.permissionToggle.modeLineOff",
+          "planManager.permissionToggle.hookConflictDetected",
+          "planManager.permissionToggle.hookDetectedPlugin：wt-agent-hooks v0.1.3",
+          "planManager.permissionToggle.clickToOn",
+        ].join("\n")
+      );
+
+      // Toggle remains independently operable even when hook conflict is detected
+      await user.click(toggleA);
+      await waitFor(() => expect(toggleA).toHaveAttribute("aria-checked", "true"));
+      expect(toggleA).toHaveAttribute(
+        "title",
+        [
+          "planManager.permissionToggle.modeLineOn",
+          "planManager.permissionToggle.hookConflictDetected",
+          "planManager.permissionToggle.hookDetectedPlugin：wt-agent-hooks v0.1.3",
+          "planManager.permissionToggle.clickToOff",
+        ].join("\n")
+      );
+    });
+  });
 });

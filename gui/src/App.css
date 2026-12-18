@@ -1372,6 +1372,104 @@ body {
     transform: translateX(16px);
 }
 
+.plan-permission-toggle {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 68px;
+    height: 22px;
+    background: #f3f4f6;
+    color: var(--text-muted, #666666);
+    border: 1px solid #d1d5db;
+    border-radius: 999px;
+    padding: 0 8px;
+    cursor: pointer;
+    transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease, padding 0.18s ease, opacity 0.18s ease;
+    flex-shrink: 0;
+}
+
+.plan-permission-toggle:hover:not(:disabled),
+.plan-permission-toggle:focus-visible,
+.plan-permission-toggle.is-busy {
+    background: #e5e7eb;
+    border-color: #9ca3af;
+    padding-left: 22px;
+    padding-right: 6px;
+}
+
+.plan-permission-toggle.is-on {
+    background: var(--accent, #0078d4);
+    color: #ffffff;
+    border-color: var(--accent-hover, #106ebe);
+}
+
+.plan-permission-toggle.is-on:hover:not(:disabled),
+.plan-permission-toggle.is-on:focus-visible,
+.plan-permission-toggle.is-on.is-busy {
+    background: var(--accent-hover, #106ebe);
+    border-color: var(--accent-hover, #106ebe);
+    padding-left: 6px;
+    padding-right: 22px;
+}
+
+.plan-permission-toggle.is-busy {
+    opacity: 0.78;
+    cursor: wait;
+}
+
+.plan-permission-toggle:focus-visible {
+    outline: 2px solid var(--accent, #0078d4);
+    outline-offset: 2px;
+}
+
+.plan-permission-toggle:disabled:not(.is-busy) {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.plan-permission-toggle-text {
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+    user-select: none;
+    pointer-events: none;
+}
+
+.plan-permission-toggle-knob {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 16px;
+    height: 16px;
+    background: #ffffff;
+    border-radius: 50%;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+    opacity: 0;
+    transform: scale(0.5);
+    transition: opacity 0.16s ease, transform 0.18s ease;
+    pointer-events: none;
+}
+
+.plan-permission-toggle.is-on .plan-permission-toggle-knob {
+    transform: translateX(46px) scale(0.5);
+}
+
+.plan-permission-toggle:hover:not(:disabled) .plan-permission-toggle-knob,
+.plan-permission-toggle:focus-visible .plan-permission-toggle-knob,
+.plan-permission-toggle.is-busy .plan-permission-toggle-knob {
+    opacity: 1;
+    transform: scale(1);
+}
+
+.plan-permission-toggle.is-on:hover:not(:disabled) .plan-permission-toggle-knob,
+.plan-permission-toggle.is-on:focus-visible .plan-permission-toggle-knob,
+.plan-permission-toggle.is-on.is-busy .plan-permission-toggle-knob {
+    opacity: 1;
+    transform: translateX(46px) scale(1);
+}
+
 .config-util-row {
   display: flex;
   gap: 6px;
