@@ -1,3 +1,19 @@
+## v0.28.9 — 2026-12-23
+
+### Gateway Models & Pricing (2026-12-23)
+- Updates the Gateway model catalog, reasoning effort rules, and Settings > General pricing table to the 2026-12-23 baseline (`DeepSeek-V4.1-Flash-1214`, `glm-5.4` thinking-only, `MiniMax-M4` / `MiniMax-M4-Highspeed`, Kimi K3.1 official USD pricing, OpenRouter additions/updates including `anthropic/claude-opus-5.6`, `anthropic/claude-sonnet-5.6`, `anthropic/claude-fable-5.2`, `deepseek/deepseek-v4.1-flash-1214`, `z-ai/glm-5.4`, `tencent/hy4-flash`, `inclusionai/ling-3.2-*`, `google/gemini-4-carbon`, `google/gemini-4-neon`, `google/gemini-helium`, `stepfun/step-5`, `openai/gpt-6.3-astra`, and `~openai/gpt-astra-latest`).
+- Adds Anthropic Direct `claude-opus-5-6` and `claude-sonnet-5-6` (keeping `5-5` unchanged) with official pricing and thinking/effort metadata (`low`–`max`, default `medium`).
+- Filters `OpenRouterModelSelector` to visible catalog `modelIds` in catalog order while preserving legacy model definitions for saved configurations.
+- Fixes `ModelPricingAccordion` GLM lookup using `zai:` prefixed keys and updates pricing dates across all 8 languages.
+
+### MCP Plan & Settings UI
+- Decouples MCP Plan dashboard visibility from Claude Gateway visibility flags using per-target `mcp.targets.<key>.hidden` settings with independent checkboxes in `MCP Plan` detailed settings.
+- Orders `Anthropic` before `OpenRouter` in `MCP Plan` detailed settings and aligns the OpenRouter visibility checkbox in the header row with the other providers.
+- Renames the Settings sidebar label `Claude Desktop` to `Claude Gateway` across all 8 languages.
+
+### Antigravity Autocode
+- Prioritizes a unique single-root Antigravity project config match over multi-root containment matches (while keeping Fail-Closed checks and adding diagnostic labels on true conflicts) and removes the duplicate error banner on permission toggle failure.
+
 ## v0.28.8 — 2026-12-18
 
 ### Antigravity Autocode Permission Mode & Hook Diagnostics

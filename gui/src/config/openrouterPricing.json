@@ -9,13 +9,13 @@
     }
   },
   "anthropic/claude-haiku-5.5": {
-    "pricingNoteKey": "modelPricing.notes.openrouterPricing",
-    "pricingUpdatedAt": "2026-10-12",
+    "pricingUpdatedAt": "2026-12-23",
     "pricing": {
       "inputPerMillionUsd": 0.1,
       "outputPerMillionUsd": 0.5,
       "cacheReadPerMillionUsd": 0.01
-    }
+    },
+    "pricingNoteKey": "modelPricing.notes.openrouterPricing"
   },
   "anthropic/claude-opus-5.5": {
     "pricingNoteKey": "modelPricing.notes.openrouterPricing",
@@ -36,74 +36,70 @@
     }
   },
   "z-ai/glm-5.3": {
-    "pricingNoteKey": "modelPricing.notes.openrouterPricing",
-    "pricingUpdatedAt": "2026-10-12",
+    "pricingUpdatedAt": "2026-12-23",
     "pricing": {
-      "inputPerMillionUsd": 0.079,
-      "outputPerMillionUsd": 4.8,
-      "cacheReadPerMillionUsd": 0.059
-    }
+      "inputPerMillionUsd": 0.0774,
+      "outputPerMillionUsd": 1.554,
+      "cacheReadPerMillionUsd": 0.0765
+    },
+    "pricingNoteKey": "modelPricing.notes.openrouterPricing"
   },
   "z-ai/glm-5.3-flash": {
-    "pricingNoteKeys": [
-      "modelPricing.notes.openrouterPricing",
-      "modelPricing.notes.gpt56Promotion"
-    ],
-    "pricingUpdatedAt": "2026-10-13",
+    "pricingUpdatedAt": "2026-12-23",
     "pricing": {
-      "inputPerMillionUsd": 0.075,
-      "outputPerMillionUsd": 0.25,
-      "cacheReadPerMillionUsd": 0.015,
-      "regularInputPerMillionUsd": 0.15,
-      "regularOutputPerMillionUsd": 0.5,
-      "regularCacheReadPerMillionUsd": 0.03
-    }
+      "inputPerMillionUsd": 0.11,
+      "outputPerMillionUsd": 0.6,
+      "cacheReadPerMillionUsd": 0.02
+    },
+    "pricingNoteKey": "modelPricing.notes.openrouterPricing"
   },
   "z-ai/glm-5.3-flashx": {
-    "pricingNoteKey": "modelPricing.notes.openrouterPricing",
-    "pricingUpdatedAt": "2026-10-12",
+    "pricingUpdatedAt": "2026-12-23",
     "pricing": {
       "inputPerMillionUsd": 0.37,
       "outputPerMillionUsd": 1.25,
-      "cacheReadPerMillionUsd": 0.09
-    }
+      "cacheReadPerMillionUsd": 0.075
+    },
+    "pricingNoteKey": "modelPricing.notes.openrouterPricing"
   },
   "z-ai/glm-5.3-prime": {
-    "pricingNoteKey": "modelPricing.notes.openrouterPricing",
-    "pricingUpdatedAt": "2026-10-12",
+    "pricingUpdatedAt": "2026-12-23",
     "pricing": {
-      "inputPerMillionUsd": 2.8,
-      "outputPerMillionUsd": 8.8,
-      "cacheReadPerMillionUsd": 0.56
-    }
+      "inputPerMillionUsd": 1.68,
+      "outputPerMillionUsd": 5.28,
+      "cacheReadPerMillionUsd": 0.336
+    },
+    "pricingNoteKey": "modelPricing.notes.openrouterPricing"
   },
   "deepseek/deepseek-v4.1-flash": {
-    "pricingNoteKey": "modelPricing.notes.openrouterPricing",
-    "pricingUpdatedAt": "2026-09-10",
+    "pricingUpdatedAt": "2026-12-23",
     "pricing": {
-      "inputPerMillionUsd": 0.15,
-      "outputPerMillionUsd": 0.6
-    }
+      "inputPerMillionUsd": 0.13,
+      "outputPerMillionUsd": 0.59,
+      "cacheReadPerMillionUsd": 0.002
+    },
+    "pricingNoteKey": "modelPricing.notes.openrouterPricing"
   },
   "deepseek/deepseek-v4-flash-0731": {
-    "pricingNoteKey": "modelPricing.notes.openrouterPricing",
-    "pricingUpdatedAt": "2026-08-14",
+    "pricingUpdatedAt": "2026-12-23",
     "pricing": {
-      "inputPerMillionUsd": 0.05,
-      "outputPerMillionUsd": 0.16,
-      "cacheReadPerMillionUsd": 0.013
-    }
+      "inputPerMillionUsd": 0.06,
+      "outputPerMillionUsd": 0.18,
+      "cacheReadPerMillionUsd": 0.015
+    },
+    "pricingNoteKey": "modelPricing.notes.openrouterPricing"
   },
   "deepseek/deepseek-v4-pro-0813": {
-    "pricingNoteKeys": [
-      "modelPricing.notes.openrouterPricing",
-      "modelPricing.notes.deepseekV4ProGoingAway"
-    ],
-    "pricingUpdatedAt": "2026-08-14",
+    "pricingUpdatedAt": "2026-12-23",
     "pricing": {
       "inputPerMillionUsd": 0.66,
-      "outputPerMillionUsd": 1.98
-    }
+      "outputPerMillionUsd": 1.98,
+      "cacheReadPerMillionUsd": 0.022
+    },
+    "pricingNoteKeys": [
+      "modelPricing.notes.openrouterPricing",
+      "modelPricing.notes.deepseekPeakValley"
+    ]
   },
   "poolside/laguna-s-2.1": {
     "pricingNoteKeys": [
@@ -136,16 +132,13 @@
     "pricingUpdatedAt": "2026-07-25"
   },
   "tencent/hy4": {
-    "pricingNoteKey": "modelPricing.notes.openrouterPricing",
-    "pricingUpdatedAt": "2026-11-08",
+    "pricingUpdatedAt": "2026-12-23",
     "pricing": {
       "inputPerMillionUsd": 0.417,
-      "outputPerMillionUsd": 1.251,
-      "cacheReadPerMillionUsd": 0.021,
-      "regularInputPerMillionUsd": 0.834,
-      "regularOutputPerMillionUsd": 2.501,
-      "regularCacheReadPerMillionUsd": 0.042
-    }
+      "outputPerMillionUsd": 1.2505,
+      "cacheReadPerMillionUsd": 0.021
+    },
+    "pricingNoteKey": "modelPricing.notes.openrouterPricing"
   },
   "tencent/hy4-preview": {
     "pricingNoteKey": "modelPricing.notes.openrouterPricing",
@@ -205,34 +198,22 @@
     }
   },
   "google/gemini-3.7-flash": {
-    "pricingNoteKeys": [
-      "modelPricing.notes.openrouterPricing",
-      "modelPricing.notes.gpt56Promotion"
-    ],
-    "pricingUpdatedAt": "2026-09-12",
+    "pricingUpdatedAt": "2026-12-23",
     "pricing": {
       "inputPerMillionUsd": 0.75,
       "outputPerMillionUsd": 3.75,
-      "cacheReadPerMillionUsd": 0.075,
-      "regularInputPerMillionUsd": 1.5,
-      "regularOutputPerMillionUsd": 7.5,
-      "regularCacheReadPerMillionUsd": 0.15
-    }
+      "cacheReadPerMillionUsd": 0.075
+    },
+    "pricingNoteKey": "modelPricing.notes.openrouterPricing"
   },
   "google/gemini-3.8-flash": {
-    "pricingNoteKeys": [
-      "modelPricing.notes.openrouterPricing",
-      "modelPricing.notes.gpt56Promotion"
-    ],
-    "pricingUpdatedAt": "2026-09-12",
+    "pricingUpdatedAt": "2026-12-23",
     "pricing": {
-      "inputPerMillionUsd": 0.75,
-      "outputPerMillionUsd": 3.75,
-      "cacheReadPerMillionUsd": 0.075,
-      "regularInputPerMillionUsd": 1.5,
-      "regularOutputPerMillionUsd": 7.5,
-      "regularCacheReadPerMillionUsd": 0.15
-    }
+      "inputPerMillionUsd": 0.825,
+      "outputPerMillionUsd": 4.125,
+      "cacheReadPerMillionUsd": 0.0825
+    },
+    "pricingNoteKey": "modelPricing.notes.openrouterPricing"
   },
   "openai/gpt-6.1-sol": {
     "pricingNoteKey": "modelPricing.notes.openrouterPricing",
@@ -253,29 +234,29 @@
     }
   },
   "openai/gpt-6.1-terra": {
-    "pricingNoteKeys": [
-      "modelPricing.notes.openrouterPricing",
-      "modelPricing.notes.gpt61TerraLongContext"
-    ],
-    "pricingUpdatedAt": "2026-11-01",
+    "pricingUpdatedAt": "2026-12-23",
     "pricing": {
       "inputPerMillionUsd": 1,
       "outputPerMillionUsd": 5,
       "cacheReadPerMillionUsd": 0.05
-    }
+    },
+    "pricingNoteKeys": [
+      "modelPricing.notes.openrouterPricing",
+      "modelPricing.notes.gpt61TerraLongContext"
+    ]
   },
   "openai/gpt-6.1-terra-pro": {
+    "pricingUpdatedAt": "2026-12-23",
+    "pricing": {
+      "inputPerMillionUsd": 1,
+      "outputPerMillionUsd": 5,
+      "cacheReadPerMillionUsd": 0.05
+    },
     "pricingNoteKeys": [
       "modelPricing.notes.openrouterPricing",
       "modelPricing.notes.gpt61TerraLongContext",
       "modelPricing.notes.gpt61TerraProReasoning"
-    ],
-    "pricingUpdatedAt": "2026-11-01",
-    "pricing": {
-      "inputPerMillionUsd": 1,
-      "outputPerMillionUsd": 5,
-      "cacheReadPerMillionUsd": 0.05
-    }
+    ]
   },
   "openai/gpt-6-sol": {
     "pricingNoteKey": "modelPricing.notes.openrouterPricing",
@@ -296,22 +277,28 @@
     }
   },
   "openai/gpt-6-luna": {
-    "pricingNoteKey": "modelPricing.notes.openrouterPricing",
-    "pricingUpdatedAt": "2026-10-13",
+    "pricingUpdatedAt": "2026-12-23",
     "pricing": {
       "inputPerMillionUsd": 0.1,
       "outputPerMillionUsd": 0.5,
       "cacheReadPerMillionUsd": 0.01
-    }
+    },
+    "pricingNoteKeys": [
+      "modelPricing.notes.openrouterPricing",
+      "modelPricing.notes.gpt61TerraLongContext"
+    ]
   },
   "openai/gpt-6-luna-pro": {
-    "pricingNoteKey": "modelPricing.notes.openrouterPricing",
-    "pricingUpdatedAt": "2026-10-13",
+    "pricingUpdatedAt": "2026-12-23",
     "pricing": {
       "inputPerMillionUsd": 0.1,
       "outputPerMillionUsd": 0.5,
       "cacheReadPerMillionUsd": 0.01
-    }
+    },
+    "pricingNoteKeys": [
+      "modelPricing.notes.openrouterPricing",
+      "modelPricing.notes.gpt61TerraLongContext"
+    ]
   },
   "openai/gpt-6-astra": {
     "pricingNoteKey": "modelPricing.notes.openrouterPricing",
@@ -418,17 +405,13 @@
     }
   },
   "stepfun/step-3.7-flash": {
-    "pricingNoteKeys": [
-      "modelPricing.notes.openrouterPricing",
-      "modelPricing.notes.gpt56Promotion"
-    ],
-    "pricingUpdatedAt": "2026-09-12",
+    "pricingUpdatedAt": "2026-12-23",
     "pricing": {
-      "inputPerMillionUsd": 0.16,
-      "outputPerMillionUsd": 0.92,
-      "regularInputPerMillionUsd": 0.2,
-      "regularOutputPerMillionUsd": 1.15
-    }
+      "inputPerMillionUsd": 0.2,
+      "outputPerMillionUsd": 1.15,
+      "cacheReadPerMillionUsd": 0.04
+    },
+    "pricingNoteKey": "modelPricing.notes.openrouterPricing"
   },
   "stepfun/step-3.5-flash": {
     "pricingNoteKey": "modelPricing.notes.openrouterPricing",
@@ -437,5 +420,176 @@
       "inputPerMillionUsd": 0.1,
       "outputPerMillionUsd": 0.3
     }
+  },
+  "anthropic/claude-fable-5.2": {
+    "pricingUpdatedAt": "2026-12-23",
+    "pricing": {
+      "inputPerMillionUsd": 8,
+      "outputPerMillionUsd": 40,
+      "cacheReadPerMillionUsd": 0.2
+    },
+    "pricingNoteKey": "modelPricing.notes.openrouterPricing"
+  },
+  "anthropic/claude-opus-5.6": {
+    "pricingUpdatedAt": "2026-12-23",
+    "pricing": {
+      "inputPerMillionUsd": 4,
+      "outputPerMillionUsd": 20,
+      "cacheReadPerMillionUsd": 0.2
+    },
+    "pricingNoteKey": "modelPricing.notes.openrouterPricing"
+  },
+  "anthropic/claude-sonnet-5.6": {
+    "pricingUpdatedAt": "2026-12-23",
+    "pricing": {
+      "inputPerMillionUsd": 2,
+      "outputPerMillionUsd": 10,
+      "cacheReadPerMillionUsd": 0.1
+    },
+    "pricingNoteKey": "modelPricing.notes.openrouterPricing"
+  },
+  "deepseek/deepseek-v4.1-flash-1214": {
+    "pricingUpdatedAt": "2026-12-23",
+    "pricing": {
+      "inputPerMillionUsd": 0.15,
+      "outputPerMillionUsd": 0.6,
+      "cacheReadPerMillionUsd": 0.003
+    },
+    "pricingNoteKeys": [
+      "modelPricing.notes.openrouterPricing",
+      "modelPricing.notes.deepseekPeakValley"
+    ]
+  },
+  "z-ai/glm-5.4": {
+    "pricingUpdatedAt": "2026-12-23",
+    "pricing": {
+      "inputPerMillionUsd": 1.4,
+      "outputPerMillionUsd": 4.4,
+      "cacheReadPerMillionUsd": 0.26
+    },
+    "pricingNoteKey": "modelPricing.notes.openrouterPricing"
+  },
+  "tencent/hy4-flash": {
+    "pricingUpdatedAt": "2026-12-23",
+    "pricing": {
+      "inputPerMillionUsd": 0.07,
+      "outputPerMillionUsd": 0.281,
+      "cacheReadPerMillionUsd": 0.003
+    },
+    "pricingNoteKey": "modelPricing.notes.openrouterPricing"
+  },
+  "inclusionai/ling-3.2-flash": {
+    "pricingUpdatedAt": "2026-12-23",
+    "pricing": {
+      "inputPerMillionUsd": 0.3,
+      "outputPerMillionUsd": 0.9,
+      "cacheReadPerMillionUsd": 0.06
+    },
+    "pricingNoteKey": "modelPricing.notes.openrouterPricing"
+  },
+  "inclusionai/ling-3.2-air": {
+    "pricingUpdatedAt": "2026-12-23",
+    "pricing": {
+      "inputPerMillionUsd": 0.5,
+      "outputPerMillionUsd": 1,
+      "cacheReadPerMillionUsd": 0.05
+    },
+    "pricingNoteKey": "modelPricing.notes.openrouterPricing"
+  },
+  "google/gemini-4-carbon": {
+    "pricingUpdatedAt": "2026-12-23",
+    "pricing": {
+      "inputPerMillionUsd": 4,
+      "outputPerMillionUsd": 20,
+      "cacheReadPerMillionUsd": 0.2
+    },
+    "pricingNoteKey": "modelPricing.notes.openrouterPricing"
+  },
+  "google/gemini-4-neon": {
+    "pricingUpdatedAt": "2026-12-23",
+    "pricing": {
+      "inputPerMillionUsd": 3,
+      "outputPerMillionUsd": 15,
+      "cacheReadPerMillionUsd": 0.15
+    },
+    "pricingNoteKey": "modelPricing.notes.openrouterPricing"
+  },
+  "google/gemini-helium": {
+    "pricingUpdatedAt": "2026-12-23",
+    "pricing": {
+      "inputPerMillionUsd": 1.5,
+      "outputPerMillionUsd": 7.5,
+      "cacheReadPerMillionUsd": 0.075
+    },
+    "pricingNoteKey": "modelPricing.notes.openrouterPricing"
+  },
+  "stepfun/step-5": {
+    "pricingUpdatedAt": "2026-12-23",
+    "pricing": {
+      "inputPerMillionUsd": 1,
+      "outputPerMillionUsd": 2.7,
+      "cacheReadPerMillionUsd": 0.1
+    },
+    "pricingNoteKey": "modelPricing.notes.openrouterPricing"
+  },
+  "~openai/gpt-astra-latest": {
+    "pricingUpdatedAt": "2026-12-23",
+    "pricing": {
+      "inputPerMillionUsd": 8,
+      "outputPerMillionUsd": 40,
+      "cacheReadPerMillionUsd": 0.4
+    },
+    "pricingNoteKeys": [
+      "modelPricing.notes.openrouterPricing",
+      "modelPricing.notes.gpt61TerraLongContext"
+    ]
+  },
+  "openai/gpt-6.3-astra": {
+    "pricingUpdatedAt": "2026-12-23",
+    "pricing": {
+      "inputPerMillionUsd": 8,
+      "outputPerMillionUsd": 40,
+      "cacheReadPerMillionUsd": 0.4
+    },
+    "pricingNoteKeys": [
+      "modelPricing.notes.openrouterPricing",
+      "modelPricing.notes.gpt61TerraLongContext"
+    ]
+  },
+  "openai/gpt-6.2-astra-pro": {
+    "pricingUpdatedAt": "2026-12-23",
+    "pricing": {
+      "inputPerMillionUsd": 8,
+      "outputPerMillionUsd": 40,
+      "cacheReadPerMillionUsd": 0.4
+    },
+    "pricingNoteKeys": [
+      "modelPricing.notes.openrouterPricing",
+      "modelPricing.notes.gpt61TerraLongContext"
+    ]
+  },
+  "openai/gpt-6.2-sol": {
+    "pricingUpdatedAt": "2026-12-23",
+    "pricing": {
+      "inputPerMillionUsd": 2,
+      "outputPerMillionUsd": 10,
+      "cacheReadPerMillionUsd": 0.1
+    },
+    "pricingNoteKeys": [
+      "modelPricing.notes.openrouterPricing",
+      "modelPricing.notes.gpt61TerraLongContext"
+    ]
+  },
+  "openai/gpt-6.2-sol-pro": {
+    "pricingUpdatedAt": "2026-12-23",
+    "pricing": {
+      "inputPerMillionUsd": 2,
+      "outputPerMillionUsd": 10,
+      "cacheReadPerMillionUsd": 0.1
+    },
+    "pricingNoteKeys": [
+      "modelPricing.notes.openrouterPricing",
+      "modelPricing.notes.gpt61TerraLongContext"
+    ]
   }
 }

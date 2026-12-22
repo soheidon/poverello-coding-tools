@@ -2012,6 +2012,100 @@ describe("McpSettingPanel - Direct DeepSeek Model Selection & Legacy Compatibili
         { value: "glm-5.2", label: "GLM-5.2" },
       ]);
     });
+
+    it("saves independent MCP visibility toggle while preserving target settings", async () => {
+      let savedPayload: any = null;
+      const cfgWithDeepSeek: GatewayConfig = {
+        ...dummyConfig,
+        providers: {
+          ...dummyConfig.providers,
+          deepseek: {
+            ...dummyConfig.providers.deepseek,
+            hidden: false,
+          },
+        },
+      };
+
+      invokeMock.mockImplementation(async (cmd: string, args?: any) => {
+        if (cmd === "get_mcp_config") {
+          return {
+            provider: "deepseek",
+            model: "deepseek-v4-pro",
+            thinking_mode: "thinking",
+            reasoning_effort: "high",
+            targets: {
+              deepseek: {
+                model: "deepseek-v4-pro",
+                thinking_mode: "thinking",
+                reasoning_effort: "high",
+              },
+            },
+          };
+        }
+        if (cmd === "update_mcp_config") {
+          savedPayload = args?.mcp;
+          return {};
+        }
+        if (cmd === "get_antigravity_mcp_status") {
+          return { status: "configured", registered_command: "cmd", registered_args: [] };
+        }
+        if (cmd === "get_antigravity_commands_status") {
+          return {
+            skills_dir: "C:\\skills",
+            plan_command: { name: "anthro-plan", status: "installed" },
+            revise_command: { name: "anthro-revise", status: "installed" },
+            review_command: { name: "anthro-review", status: "installed" },
+          };
+        }
+        return {};
+      });
+
+      render(<McpSettingPanel config={cfgWithDeepSeek} refreshConfig={vi.fn().mockResolvedValue(undefined)} />);
+
+      const checkbox = await screen.findByTestId("mcp-visibility-toggle-deepseek");
+      expect(checkbox).toBeChecked();
+
+      await act(async () => {
+        checkbox.click();
+      });
+
+      await waitFor(() => {
+        expect(savedPayload).not.toBeNull();
+      });
+      expect(savedPayload.targets.deepseek).toEqual({
+        model: "deepseek-v4-pro",
+        thinking_mode: "thinking",
+        reasoning_effort: "high",
+        hidden: true,
+      });
+      expect(checkbox).not.toBeChecked();
+    });
+
+    it("renders Anthropic before OpenRouter in MCP Plan detailed settings", async () => {
+      invokeMock.mockImplementation(async (cmd: string) => {
+        if (cmd === "get_mcp_config") return {};
+        if (cmd === "get_antigravity_mcp_status") {
+          return { status: "configured", registered_command: "cmd", registered_args: [] };
+        }
+        if (cmd === "get_antigravity_commands_status") {
+          return {
+            skills_dir: "C:\\skills",
+            plan_command: { name: "anthro-plan", status: "installed" },
+            revise_command: { name: "anthro-revise", status: "installed" },
+            review_command: { name: "anthro-review", status: "installed" },
+          };
+        }
+        return {};
+      });
+
+      render(<McpSettingPanel config={dummyConfig} refreshConfig={vi.fn().mockResolvedValue(undefined)} />);
+
+      const anthropicEl = await screen.findByText("Anthropic");
+      const openrouterEl = screen.getByText("OpenRouter");
+      expect(
+        anthropicEl.compareDocumentPosition(openrouterEl) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    });
   });
 
   describe("Antigravity MCP executable target recovery (v0.24.4-r2b)", () => {

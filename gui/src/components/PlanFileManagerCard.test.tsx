@@ -2959,14 +2959,15 @@ describe("PlanFileManagerCard Component", () => {
       const toggleRestored = await screen.findByTestId("antigravity-permission-toggle-proj_a");
       await waitFor(() => expect(toggleRestored).toHaveAttribute("aria-checked", "true"));
 
-      // Failure keeps actual state and shows failure toast
+      // Failure keeps actual state and shows single detailed error banner without duplicate toast
       shouldFail = true;
       await user.click(toggleRestored);
       await waitFor(() =>
-        expect(screen.getByTestId("antigravity-permission-toast")).toHaveTextContent(
-          "planManager.permissionToggle.switchFailed"
+        expect(screen.getByTestId("plan-manager-error")).toHaveTextContent(
+          "planManager.permissionToggle.switchFailed: Existing Ask rule conflict"
         )
       );
+      expect(screen.queryByTestId("antigravity-permission-toast")).not.toBeInTheDocument();
       expect(toggleRestored).toHaveAttribute("aria-checked", "true");
     });
 

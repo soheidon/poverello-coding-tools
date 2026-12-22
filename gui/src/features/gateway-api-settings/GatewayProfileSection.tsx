@@ -29,14 +29,14 @@ const ELIGIBLE_PROVIDERS = [
 
 const ELIGIBLE_MODELS: Record<string, { id: string; label: string }[]> = {
   anthropic: [
+    { id: "claude-opus-5-6", label: "claude-opus-5-6" },
+    { id: "claude-sonnet-5-6", label: "claude-sonnet-5-6" },
     { id: "claude-opus-5-5", label: "claude-opus-5-5" },
     { id: "claude-sonnet-5-5", label: "claude-sonnet-5-5" },
     { id: "claude-haiku-5-5", label: "claude-haiku-5-5" },
   ],
   zai: [
     { id: "glm-5.4", label: "glm-5.4" },
-    { id: "glm-5.2", label: "glm-5.2" },
-    { id: "glm-5.3", label: "glm-5.3" },
     { id: "glm-5.3-flash", label: "glm-5.3-flash" },
     { id: "glm-5.3-flashx", label: "glm-5.3-flashx" },
   ],

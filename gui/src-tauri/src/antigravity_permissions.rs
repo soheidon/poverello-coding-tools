@@ -369,8 +369,8 @@ struct ResolvedAntigravityProject {
     json: serde_json::Value,
 }
 
-fn extract_project_folder_keys(project_json: &serde_json::Value) -> Vec<String> {
-    let mut keys = Vec::new();
+fn extract_project_folder_keys(project_json: &serde_json::Value) -> std::collections::BTreeSet<String> {
+    let mut keys = std::collections::BTreeSet::new();
     let Some(resources) = project_json
         .get("projectResources")
         .and_then(|v| v.get("resources"))
@@ -381,7 +381,7 @@ fn extract_project_folder_keys(project_json: &serde_json::Value) -> Vec<String> 
     for res in resources {
         if let Some(uri) = res.get("folderUri").and_then(|v| v.as_str()) {
             if let Some(k) = file_uri_to_repo_key(uri) {
-                keys.push(k);
+                keys.insert(k);
             }
         }
         if let Some(uri) = res
@@ -390,11 +390,38 @@ fn extract_project_folder_keys(project_json: &serde_json::Value) -> Vec<String> 
             .and_then(|v| v.as_str())
         {
             if let Some(k) = file_uri_to_repo_key(uri) {
-                keys.push(k);
+                keys.insert(k);
             }
         }
     }
     keys
+}
+
+fn format_project_conflict_labels(matches: &[ResolvedAntigravityProject]) -> String {
+    let mut labels: Vec<String> = matches
+        .iter()
+        .map(|m| {
+            let file_name = m
+                .file_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default();
+            let name = m
+                .json
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            match name {
+                Some(n) if !file_name.is_empty() => format!("{n} ({file_name})"),
+                Some(n) => n.to_string(),
+                None if !file_name.is_empty() => file_name.to_string(),
+                None => m.project_id.clone(),
+            }
+        })
+        .collect();
+    labels.sort();
+    labels.join(", ")
 }
 
 fn resolve_antigravity_project_at(
@@ -416,7 +443,8 @@ fn resolve_antigravity_project_at(
         )
     })?;
 
-    let mut matches: Vec<ResolvedAntigravityProject> = Vec::new();
+    let mut exact_single_root: Vec<ResolvedAntigravityProject> = Vec::new();
+    let mut multi_root: Vec<ResolvedAntigravityProject> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().and_then(|s| s.to_str()) != Some("json") {
@@ -433,7 +461,7 @@ fn resolve_antigravity_project_at(
             continue;
         }
         let folder_keys = extract_project_folder_keys(&json);
-        if folder_keys.iter().any(|k| k == &target_key) {
+        if folder_keys.contains(&target_key) {
             let project_id = json
                 .get("id")
                 .and_then(|v| v.as_str())
@@ -444,25 +472,39 @@ fn resolve_antigravity_project_at(
                         .unwrap_or_default()
                         .to_string()
                 });
-            matches.push(ResolvedAntigravityProject {
+            let resolved = ResolvedAntigravityProject {
                 project_id,
                 file_path: path,
                 raw_bytes,
                 json,
-            });
+            };
+            if folder_keys.len() == 1 {
+                exact_single_root.push(resolved);
+            } else {
+                multi_root.push(resolved);
+            }
         }
     }
 
-    match matches.len() {
-        0 => Err(format!(
-            "Antigravity project config for workspace '{}' was not found. Open the workspace in Antigravity once and try again.",
-            repo_root
+    match exact_single_root.len() {
+        1 => Ok(exact_single_root.into_iter().next().unwrap()),
+        n if n > 1 => Err(format!(
+            "Multiple ({n}) single-root Antigravity project configs matched workspace '{}' [{}]; aborting without modifying settings.",
+            repo_root,
+            format_project_conflict_labels(&exact_single_root)
         )),
-        1 => Ok(matches.into_iter().next().unwrap()),
-        n => Err(format!(
-            "Multiple ({n}) Antigravity project configs matched workspace '{}'; aborting without modifying settings.",
-            repo_root
-        )),
+        _ => match multi_root.len() {
+            0 => Err(format!(
+                "Antigravity project config for workspace '{}' was not found. Open the workspace in Antigravity once and try again.",
+                repo_root
+            )),
+            1 => Ok(multi_root.into_iter().next().unwrap()),
+            n => Err(format!(
+                "Multiple ({n}) multi-root Antigravity project configs matched workspace '{}' [{}]; aborting without modifying settings.",
+                repo_root,
+                format_project_conflict_labels(&multi_root)
+            )),
+        },
     }
 }
 
@@ -1597,8 +1639,10 @@ mod tests {
                 }
             }),
         );
-        let dup = resolve_antigravity_project_at(&agy_cfg, repo);
-        assert!(dup.is_err());
+        let dup_err = resolve_antigravity_project_at(&agy_cfg, repo).unwrap_err();
+        assert!(dup_err.contains("Multiple (2) single-root"));
+        assert!(dup_err.contains("poverello-coding-tools (proj-1.json)"));
+        assert!(dup_err.contains("proj-2.json"));
     }
 
     #[test]
@@ -2065,5 +2109,112 @@ mod tests {
         assert_eq!(summary.status, AntigravityHookConflictStatus::Unverified);
         assert_eq!(summary.conflicts.len(), 1);
         assert_eq!(summary.conflicts[0].matcher, "^.*$");
+    }
+
+    #[test]
+    fn prefers_unique_single_root_over_multi_root_containment_and_deduplicates_resource_uris() {
+        let (_dir, store_path, locks_dir, agy_cfg, projects_dir) = setup_mock_env();
+        let repo = r"C:\Users\Sohei\dev\poverello-coding-tools";
+
+        // Single-root project with both folderUri and gitFolder.folderUri pointing to the same repo
+        let single_path = write_project_json(
+            &projects_dir,
+            "single.json",
+            serde_json::json!({
+                "id": "single-id",
+                "name": "poverello-coding-tools",
+                "projectResources": {
+                    "resources": [{
+                        "folderUri": "file:///C:/Users/Sohei/dev/poverello-coding-tools",
+                        "gitFolder": {
+                            "folderUri": "file:///c%3A/Users/Sohei/dev/poverello-coding-tools"
+                        }
+                    }]
+                },
+                "settings": {}
+            }),
+        );
+
+        // Multi-root project containing another repo + poverello-coding-tools
+        let multi_path = write_project_json(
+            &projects_dir,
+            "multi.json",
+            serde_json::json!({
+                "id": "multi-id",
+                "name": "ASR-Composer",
+                "projectResources": {
+                    "resources": [
+                        { "gitFolder": { "folderUri": "file:///c%3A/Users/Sohei/dev/ASR-Composer" } },
+                        { "gitFolder": { "folderUri": "file:///c%3A/Users/Sohei/dev/poverello-coding-tools" } }
+                    ]
+                },
+                "settings": {}
+            }),
+        );
+        let multi_before = std::fs::read(&multi_path).unwrap();
+
+        let res = set_plan_permission_mode_at(
+            &store_path,
+            &locks_dir,
+            &agy_cfg,
+            repo,
+            ".plan/v0.28.9.md",
+            Some("proj-pov"),
+            true,
+        )
+        .unwrap();
+        assert!(res.enabled);
+        assert_eq!(std::fs::read(&multi_path).unwrap(), multi_before);
+
+        let single_after: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&single_path).unwrap()).unwrap();
+        assert_eq!(
+            single_after["settings"]["permissionPreset"],
+            AUTO_APPROVE_PERMISSION_PRESET
+        );
+    }
+
+    #[test]
+    fn resolves_unique_multi_root_when_no_single_root_exists_and_rejects_ambiguous_multi_root() {
+        let (_dir, _store, _locks, agy_cfg, projects_dir) = setup_mock_env();
+        let repo = r"C:\Users\Sohei\dev\ASR-Composer";
+
+        write_project_json(
+            &projects_dir,
+            "multi-1.json",
+            serde_json::json!({
+                "id": "multi-1",
+                "name": "ASR-Composer",
+                "projectResources": {
+                    "resources": [
+                        { "gitFolder": { "folderUri": "file:///c%3A/Users/Sohei/dev/ASR-Composer" } },
+                        { "gitFolder": { "folderUri": "file:///c%3A/Users/Sohei/dev/poverello-coding-tools" } }
+                    ]
+                }
+            }),
+        );
+
+        let resolved = resolve_antigravity_project_at(&agy_cfg, repo).unwrap();
+        assert_eq!(resolved.project_id, "multi-1");
+
+        write_project_json(
+            &projects_dir,
+            "multi-2.json",
+            serde_json::json!({
+                "id": "multi-2",
+                "name": "ASR-Workspace-2",
+                "projectResources": {
+                    "resources": [
+                        { "folderUri": "file:///c%3A/Users/Sohei/dev/ASR-Composer" },
+                        { "folderUri": "file:///c%3A/Users/Sohei/dev/other-repo" }
+                    ]
+                }
+            }),
+        );
+
+        let err = resolve_antigravity_project_at(&agy_cfg, repo).unwrap_err();
+        assert!(err.contains("Multiple (2) multi-root"));
+        assert!(err.contains("ASR-Composer (multi-1.json)"));
+        assert!(err.contains("ASR-Workspace-2 (multi-2.json)"));
     }
 }

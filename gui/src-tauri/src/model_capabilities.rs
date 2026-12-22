@@ -290,6 +290,8 @@ pub fn is_inclusionai_model(model: &str) -> bool {
             | "inclusionai/ling-2.6-1t"
             | "inclusionai/ling-2.6-flash"
             | "inclusionai/ling-3.0-flash:free"
+            | "inclusionai/ling-3.2-flash"
+            | "inclusionai/ling-3.2-air"
     )
 }
 
@@ -301,12 +303,18 @@ pub fn is_gemini_model(model: &str) -> bool {
             | "google/gemini-3.7-flash"
             | "google/gemini-3.8-flash"
             | "google/gemini-3.5-flash-lite"
+            | "google/gemini-4-carbon"
+            | "google/gemini-4-neon"
+            | "google/gemini-helium"
     )
 }
 
 /// Check if a model ID is a known StepFun model.
 pub fn is_stepfun_model(model: &str) -> bool {
-    matches!(model, "stepfun/step-3.7-flash" | "stepfun/step-3.5-flash")
+    matches!(
+        model,
+        "stepfun/step-5" | "stepfun/step-3.7-flash" | "stepfun/step-3.5-flash"
+    )
 }
 
 /// Check if a model ID is a Ling non-thinking model (Ling 2.6 family).
@@ -331,7 +339,10 @@ pub fn is_tencent_hy3(model: &str) -> bool {
 
 /// Check if an OpenRouter upstream model is the Tencent Hy4 family.
 pub fn is_tencent_hy4(model: &str) -> bool {
-    matches!(model, "tencent/hy4" | "tencent/hy4-preview")
+    matches!(
+        model,
+        "tencent/hy4" | "tencent/hy4-flash" | "tencent/hy4-preview"
+    )
 }
 
 /// Check if an OpenRouter upstream model is any Tencent model.
@@ -351,7 +362,13 @@ pub fn is_openai_gpt56_model(model: &str) -> bool {
 
 /// Check if an OpenRouter upstream model is the OpenAI GPT-6 Astra family (Astra & Astra Latest).
 pub fn is_openai_astra_model(model: &str) -> bool {
-    matches!(model, "openai/gpt-6-astra" | "openai/gpt-astra-latest")
+    matches!(
+        model,
+        "openai/gpt-6-astra"
+            | "openai/gpt-6.3-astra"
+            | "openai/gpt-astra-latest"
+            | "~openai/gpt-astra-latest"
+    )
 }
 
 /// Check if an OpenRouter upstream model is OpenAI GPT-6 Astra Pro.
@@ -398,7 +415,10 @@ pub fn is_openai_model(model: &str) -> bool {
 
 /// Check if an OpenRouter upstream model is DeepSeek V4.1 Flash.
 pub fn is_openrouter_deepseek_v4_1_flash(model: &str) -> bool {
-    model == "deepseek/deepseek-v4.1-flash"
+    matches!(
+        model,
+        "deepseek/deepseek-v4.1-flash" | "deepseek/deepseek-v4.1-flash-1214"
+    )
 }
 
 /// Check if an OpenRouter upstream model is any recognized DeepSeek model.
@@ -406,20 +426,24 @@ pub fn is_openrouter_deepseek_model(model: &str) -> bool {
     matches!(
         model,
         "deepseek/deepseek-v4.1-flash"
+            | "deepseek/deepseek-v4.1-flash-1214"
             | "deepseek/deepseek-v4-flash-0731"
             | "deepseek/deepseek-v4-pro-0813"
     )
 }
 
-/// Check if a model is one of the 8 designated thinking-only models (v0.25.3).
+/// Check if a model is one of the designated thinking-only models.
 pub fn is_thinking_only_model(model: &str) -> bool {
     matches!(
         model,
-        "MiniMax-M3.1-Flash"
+        "MiniMax-M4"
+            | "MiniMax-M4-Highspeed"
+            | "MiniMax-M3.1-Flash"
             | "kimi-k3.1-pro"
             | "kimi-k3.1-pro-highspeed"
             | "k3.1-pro"
             | "k3.1-pro-highspeed"
+            | "glm-5.4"
             | "glm-5.3"
             | "glm-5.3-flash"
             | "glm-5.3-flashx"

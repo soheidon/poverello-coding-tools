@@ -85,19 +85,28 @@ describe("DeepSeek production pricing data", () => {
     expect(v41).toBeDefined();
     expect(v41.displayName).toBe("DeepSeek V4.1 Flash");
     expect(v41.pricing).toEqual({
-      inputPerMillionUsd: 0.15,
-      outputPerMillionUsd: 0.60,
+      inputPerMillionUsd: 0.13,
+      outputPerMillionUsd: 0.59,
+      cacheReadPerMillionUsd: 0.002,
     });
     expect(v41.capabilities.supports_vision).toBe(true);
     expect(v41.capabilities.reasoningEffortOptions).toEqual(["low", "high", "max"]);
+
+    const v411214 = BUILTIN_OPENROUTER_MODELS["deepseek/deepseek-v4.1-flash-1214"];
+    expect(v411214).toBeDefined();
+    expect(v411214.pricing).toEqual({
+      inputPerMillionUsd: 0.15,
+      outputPerMillionUsd: 0.6,
+      cacheReadPerMillionUsd: 0.003,
+    });
 
     const v4Flash0731 = BUILTIN_OPENROUTER_MODELS["deepseek/deepseek-v4-flash-0731"];
     expect(v4Flash0731).toBeDefined();
     expect(v4Flash0731.displayName).toBe("DeepSeek V4 Flash 0731");
     expect(v4Flash0731.pricing).toEqual({
-      inputPerMillionUsd: 0.05,
-      outputPerMillionUsd: 0.16,
-      cacheReadPerMillionUsd: 0.013,
+      inputPerMillionUsd: 0.06,
+      outputPerMillionUsd: 0.18,
+      cacheReadPerMillionUsd: 0.015,
     });
     expect(v4Flash0731.capabilities.supports_vision).toBe(false);
     expect(v4Flash0731.capabilities.reasoningEffortOptions).toEqual(["high", "max"]);
@@ -108,10 +117,11 @@ describe("DeepSeek production pricing data", () => {
     expect(v4Pro0813.pricing).toEqual({
       inputPerMillionUsd: 0.66,
       outputPerMillionUsd: 1.98,
+      cacheReadPerMillionUsd: 0.022,
     });
     expect(v4Pro0813.pricingNoteKeys).toEqual([
       "modelPricing.notes.openrouterPricing",
-      "modelPricing.notes.deepseekV4ProGoingAway",
+      "modelPricing.notes.deepseekPeakValley",
     ]);
     expect(v4Pro0813.capabilities.supports_vision).toBe(false);
     expect(v4Pro0813.capabilities.reasoningEffortOptions).toEqual(["high", "max"]);
@@ -141,12 +151,9 @@ describe("Gemini 3.8 Flash production pricing data", () => {
     expect(gemini38).toBeDefined();
     expect(gemini38.displayName).toBe("Gemini 3.8 Flash");
     expect(gemini38.pricing).toEqual({
-      inputPerMillionUsd: 0.75,
-      outputPerMillionUsd: 3.75,
-      cacheReadPerMillionUsd: 0.075,
-      regularInputPerMillionUsd: 1.50,
-      regularOutputPerMillionUsd: 7.50,
-      regularCacheReadPerMillionUsd: 0.15,
+      inputPerMillionUsd: 0.825,
+      outputPerMillionUsd: 4.125,
+      cacheReadPerMillionUsd: 0.0825,
     });
     expect(gemini38.capabilities.forcedThinkingOptions).toEqual([
       "low",
@@ -234,11 +241,16 @@ describe("GLM (Z.ai Direct API) pricing data", () => {
 
   it("keeps direct GLM namespace isolated from OpenRouter models", () => {
     // Direct entries use zai: prefix
+    expect(MODEL_PRICING["zai:glm-5.4"]).toBeDefined();
+    expect(MODEL_PRICING["zai:glm-5.4"]).toMatchObject({
+      inputPerMillionUsd: 1.40,
+      outputPerMillionUsd: 4.40,
+      cachedInputPerMillionUsd: 0.26,
+      verifiedAt: "2026-12-23",
+    });
     expect(MODEL_PRICING["zai:glm-5.3"]).toBeDefined();
     // Non-prefixed raw ID is not directly in MODEL_PRICING
     expect(MODEL_PRICING["glm-5.3"]).toBeUndefined();
-    // GLM-5.4 pricing is not yet published/confirmed -> must remain undefined (Unknown), never 0
-    expect(MODEL_PRICING["zai:glm-5.4"]).toBeUndefined();
     expect(MODEL_PRICING["glm-5.4"]).toBeUndefined();
   });
 });
@@ -287,24 +299,18 @@ describe("GPT-6 and GPT-6.1 OpenRouter pricing data", () => {
 });
 
 describe("OpenRouter GLM 5.3 Flash promotional pricing", () => {
-  it("defines promotional and regular prices for z-ai/glm-5.3-flash", () => {
+  it("defines updated 2026-12-23 prices for z-ai/glm-5.3-flash", () => {
     const flash = BUILTIN_OPENROUTER_MODELS["z-ai/glm-5.3-flash"];
     expect(flash).toBeDefined();
     expect(flash.pricing).toMatchObject({
-      inputPerMillionUsd: 0.075,
-      outputPerMillionUsd: 0.25,
-      cacheReadPerMillionUsd: 0.015,
-      regularInputPerMillionUsd: 0.15,
-      regularOutputPerMillionUsd: 0.5,
-      regularCacheReadPerMillionUsd: 0.03,
+      inputPerMillionUsd: 0.11,
+      outputPerMillionUsd: 0.6,
+      cacheReadPerMillionUsd: 0.02,
     });
     expect(MODEL_PRICING["z-ai/glm-5.3-flash"]).toMatchObject({
-      inputPerMillionUsd: 0.075,
-      outputPerMillionUsd: 0.25,
-      cachedInputPerMillionUsd: 0.015,
-      regularInputPerMillionUsd: 0.15,
-      regularOutputPerMillionUsd: 0.5,
-      regularCachedInputPerMillionUsd: 0.03,
+      inputPerMillionUsd: 0.11,
+      outputPerMillionUsd: 0.6,
+      cachedInputPerMillionUsd: 0.02,
     });
   });
 });
@@ -332,30 +338,43 @@ export { GPT56_IDS };
 // This file intentionally imports the production modules directly; it must not use the global builtinOpenRouter test mock.
 
 describe("v0.25.3 additions in MODEL_PRICING", () => {
-  it("defines PAYG pricing for MiniMax-M3.1-Flash, kimi-k3.1-pro, and kimi-k3.1-pro-highspeed", () => {
+  it("defines PAYG pricing for MiniMax-M4, MiniMax-M3.1-Flash, kimi-k3.1-pro, and kimi-k3.1-pro-highspeed", () => {
+    const m4 = MODEL_PRICING["MiniMax-M4"];
+    expect(m4).toBeDefined();
+    expect(m4.inputPerMillionUsd).toBe(0.8);
+    expect(m4.outputPerMillionUsd).toBe(3.1);
+    expect(m4.cachedInputPerMillionUsd).toBe(0.05);
+    expect(m4.verifiedAt).toBe("2026-12-23");
+
+    const m4hs = MODEL_PRICING["MiniMax-M4-Highspeed"];
+    expect(m4hs).toBeDefined();
+    expect(m4hs.inputPerMillionUsd).toBe(1.6);
+    expect(m4hs.outputPerMillionUsd).toBe(6.2);
+    expect(m4hs.cachedInputPerMillionUsd).toBe(0.1);
+    expect(m4hs.verifiedAt).toBe("2026-12-23");
+
     const m31 = MODEL_PRICING["MiniMax-M3.1-Flash"];
     expect(m31).toBeDefined();
     expect(m31.inputPerMillionUsd).toBe(0.15);
     expect(m31.outputPerMillionUsd).toBe(0.60);
     expect(m31.cachedInputPerMillionUsd).toBe(0.015);
-    expect(m31.verifiedAt).toBe("2026-10-31");
-    expect(m31.sourceUrl).toBe("https://www.minimax.io/blog/minimax-m31f");
+    expect(m31.verifiedAt).toBe("2026-12-23");
 
     const k31 = MODEL_PRICING["kimi-k3.1-pro"];
     expect(k31).toBeDefined();
-    expect(k31.inputPerMillionUsd).toBe(1.949);
-    expect(k31.outputPerMillionUsd).toBe(10.195);
-    expect(k31.cachedInputPerMillionUsd).toBe(0.195);
-    expect(k31.pricingNoteKey).toBe("modelPricing.notes.cnyReference");
-    expect(k31.verifiedAt).toBe("2026-10-31");
+    expect(k31.inputPerMillionUsd).toBe(2.0);
+    expect(k31.outputPerMillionUsd).toBe(10.0);
+    expect(k31.cachedInputPerMillionUsd).toBe(0.2);
+    expect(k31.pricingNoteKey).toBe("modelPricing.notes.kimiOfficialUsd");
+    expect(k31.verifiedAt).toBe("2026-12-23");
 
     const k31hs = MODEL_PRICING["kimi-k3.1-pro-highspeed"];
     expect(k31hs).toBeDefined();
-    expect(k31hs.inputPerMillionUsd).toBe(3.898);
-    expect(k31hs.outputPerMillionUsd).toBe(20.391);
-    expect(k31hs.cachedInputPerMillionUsd).toBe(0.195);
-    expect(k31hs.pricingNoteKey).toBe("modelPricing.notes.cnyReference");
-    expect(k31hs.verifiedAt).toBe("2026-10-31");
+    expect(k31hs.inputPerMillionUsd).toBe(4.0);
+    expect(k31hs.outputPerMillionUsd).toBe(20.0);
+    expect(k31hs.cachedInputPerMillionUsd).toBe(0.2);
+    expect(k31hs.pricingNoteKey).toBe("modelPricing.notes.kimiOfficialUsd");
+    expect(k31hs.verifiedAt).toBe("2026-12-23");
   });
 
   it("ensures Kimi Code models are excluded from PAYG MODEL_PRICING", () => {
@@ -384,7 +403,7 @@ describe("v0.25.4 GPT-6.1 Terra and Terra Pro additions", () => {
     expect(terra.outputPerMillionUsd).toBe(5.0);
     expect(terra.cachedInputPerMillionUsd).toBe(0.05);
     expect(terra.pricingNoteKeys).toContain("modelPricing.notes.gpt61TerraLongContext");
-    expect(terra.verifiedAt).toBe("2026-11-01");
+    expect(terra.verifiedAt).toBe("2026-12-23");
 
     const terraPro = MODEL_PRICING["openai/gpt-6.1-terra-pro"];
     expect(terraPro).toBeDefined();
@@ -393,7 +412,7 @@ describe("v0.25.4 GPT-6.1 Terra and Terra Pro additions", () => {
     expect(terraPro.cachedInputPerMillionUsd).toBe(0.05);
     expect(terraPro.pricingNoteKeys).toContain("modelPricing.notes.gpt61TerraLongContext");
     expect(terraPro.pricingNoteKeys).toContain("modelPricing.notes.gpt61TerraProReasoning");
-    expect(terraPro.verifiedAt).toBe("2026-11-01");
+    expect(terraPro.verifiedAt).toBe("2026-12-23");
   });
 
   it("ensures Terra pricing notes exist across all 8 languages", async () => {
@@ -408,26 +427,20 @@ describe("v0.25.4 GPT-6.1 Terra and Terra Pro additions", () => {
 });
 
 describe("Tencent Hy4 OpenRouter pricing", () => {
-  it("defines 50% promotional and regular pricing for tencent/hy4", () => {
+  it("defines 2026-12-23 pricing for tencent/hy4", () => {
     const hy4 = MODEL_PRICING["tencent/hy4"];
     expect(hy4).toBeDefined();
     expect(hy4.inputPerMillionUsd).toBe(0.417);
-    expect(hy4.outputPerMillionUsd).toBe(1.251);
+    expect(hy4.outputPerMillionUsd).toBe(1.2505);
     expect(hy4.cachedInputPerMillionUsd).toBe(0.021);
-    expect(hy4.regularInputPerMillionUsd).toBe(0.834);
-    expect(hy4.regularOutputPerMillionUsd).toBe(2.501);
-    expect(hy4.regularCachedInputPerMillionUsd).toBe(0.042);
-    expect(hy4.verifiedAt).toBe("2026-11-08");
+    expect(hy4.verifiedAt).toBe("2026-12-23");
 
     const builtinEntry = BUILTIN_OPENROUTER_MODELS["tencent/hy4"];
     expect(builtinEntry).toBeDefined();
     expect(builtinEntry.pricing).toMatchObject({
       inputPerMillionUsd: 0.417,
-      outputPerMillionUsd: 1.251,
+      outputPerMillionUsd: 1.2505,
       cacheReadPerMillionUsd: 0.021,
-      regularInputPerMillionUsd: 0.834,
-      regularOutputPerMillionUsd: 2.501,
-      regularCacheReadPerMillionUsd: 0.042,
     });
   });
 });

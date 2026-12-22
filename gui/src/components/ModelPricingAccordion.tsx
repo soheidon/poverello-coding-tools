@@ -172,7 +172,7 @@ export default function ModelPricingAccordion({
   for (const providerId of PROVIDER_PRICE_ORDER) {
     const models =
       providerId === "zai"
-        ? ["zai:glm-5.3", "zai:glm-5.3-flash", "zai:glm-5.3-flashx", "zai:glm-5.2"]
+        ? (PROVIDER_MODELS["zai"] ?? []).map((id) => `zai:${id}`)
         : PROVIDER_MODELS[providerId] ?? [];
     const displayName =
       providerId === "deepseek"

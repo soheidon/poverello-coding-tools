@@ -7,6 +7,7 @@ import { BUILTIN_OPENROUTER_MODELS as BUILTIN_REGISTRY } from "../../config/buil
 import {
   isOpenAiReasoningModel,
   MODEL_CAPABILITIES,
+  PROVIDER_MODELS,
   type ReasoningEffortOption,
 } from "../../modelCapabilities";
 
@@ -64,14 +65,18 @@ type BuiltinVendor = {
 };
 
 const ANTHROPIC_PREFERRED_ORDER = [
+  "anthropic/claude-fable-5.2",
+  "anthropic/claude-opus-5.6",
+  "anthropic/claude-sonnet-5.6",
+  "anthropic/claude-haiku-5.5",
   "anthropic/claude-opus-5.5",
   "anthropic/claude-sonnet-5.5",
-  "anthropic/claude-haiku-5.5",
   "anthropic/claude-fable-5.1",
 ];
 
 const TENCENT_PREFERRED_ORDER = [
   "tencent/hy4",
+  "tencent/hy4-flash",
   "tencent/hy4-preview",
   "tencent/hy3",
 ];
@@ -119,11 +124,15 @@ const BUILTIN_OPENROUTER_VENDORS: BuiltinVendor[] = [
   },
 ];
 
-// Populate vendor models from the single registry (avoids double management)
-// Import is at top of file; reference via the module-level registry import.
+// Populate vendor models from the single registry filtered to the visible
+// OpenRouter catalog list (`providers[id="openrouter"].modelIds`), preserving
+// catalog order while keeping legacy entries in BUILTIN_REGISTRY for saved configs.
+const OPENROUTER_VISIBLE_ORDER = PROVIDER_MODELS["openrouter"] ?? [];
+const OPENROUTER_VISIBLE_SET = new Set(OPENROUTER_VISIBLE_ORDER);
+
 for (const v of BUILTIN_OPENROUTER_VENDORS) {
   const entries = Object.entries(BUILTIN_REGISTRY)
-    .filter(([, entry]) => entry.vendor.toLowerCase() === v.id)
+    .filter(([id, entry]) => entry.vendor.toLowerCase() === v.id && OPENROUTER_VISIBLE_SET.has(id))
     .map(([id, entry]) => ({ id, displayName: entry.displayName }));
   if (v.id === "anthropic") {
     entries.sort((a, b) => {
@@ -131,11 +140,16 @@ for (const v of BUILTIN_OPENROUTER_VENDORS) {
       const bi = ANTHROPIC_PREFERRED_ORDER.indexOf(b.id);
       return (ai === -1 ? 999 : ai) - (bi === -1 ? 999 : bi);
     });
-  }
-  if (v.id === "tencent") {
+  } else if (v.id === "tencent") {
     entries.sort((a, b) => {
       const ai = TENCENT_PREFERRED_ORDER.indexOf(a.id);
       const bi = TENCENT_PREFERRED_ORDER.indexOf(b.id);
+      return (ai === -1 ? 999 : ai) - (bi === -1 ? 999 : bi);
+    });
+  } else {
+    entries.sort((a, b) => {
+      const ai = OPENROUTER_VISIBLE_ORDER.indexOf(a.id);
+      const bi = OPENROUTER_VISIBLE_ORDER.indexOf(b.id);
       return (ai === -1 ? 999 : ai) - (bi === -1 ? 999 : bi);
     });
   }
@@ -170,12 +184,11 @@ const PRIMARY_POOLSIDE_MODEL_IDS = new Set(POOLSIDE_VENDOR.models.map((m) => m.i
 
 const PRIMARY_POOLSIDE_MODEL_ORDER = POOLSIDE_VENDOR.models.map((m) => m.id);
 
-const TENCENT_HY4_MODEL_IDS = new Set(["tencent/hy4", "tencent/hy4-preview"]);
+const TENCENT_HY4_MODEL_IDS = new Set(["tencent/hy4", "tencent/hy4-flash", "tencent/hy4-preview"]);
 const TENCENT_HY3_MODEL_IDS = new Set(["tencent/hy3", "tencent/hy3:free"]);
 const TENCENT_CURATED_MODEL_IDS = new Set([
   "tencent/hy4",
-  "tencent/hy4-preview",
-  "tencent/hy3",
+  "tencent/hy4-flash",
 ]);
 
 const INCLUSIONAI_VENDOR = BUILTIN_OPENROUTER_VENDORS.find((v) => v.id === "inclusionai")!;
@@ -186,10 +199,15 @@ const INCLUSIONAI_MODEL_IDS = new Set(INCLUSIONAI_VENDOR.models.map((m) => m.id)
 const STEPFUN_MODEL_IDS = new Set(STEPFUN_VENDOR.models.map((m) => m.id));
 const DEEPSEEK_MODEL_IDS = new Set(DEEPSEEK_VENDOR.models.map((m) => m.id));
 const DEEPSEEK_CURATED_MODEL_IDS = new Set([
+  "deepseek/deepseek-v4.1-flash-1214",
   "deepseek/deepseek-v4.1-flash",
+  "deepseek/deepseek-v4-flash-0731",
   "deepseek/deepseek-v4-pro-0813",
 ]);
-const DEEPSEEK_V4_1_FLASH_IDS = new Set(["deepseek/deepseek-v4.1-flash"]);
+const DEEPSEEK_V4_1_FLASH_IDS = new Set([
+  "deepseek/deepseek-v4.1-flash-1214",
+  "deepseek/deepseek-v4.1-flash",
+]);
 const DEEPSEEK_LEGACY_THINKING_IDS = new Set([
   "deepseek/deepseek-v4-flash-0731",
   "deepseek/deepseek-v4-pro-0813",
@@ -208,14 +226,27 @@ const GEMINI_THINKING_MODEL_IDS = new Set([
   "google/gemini-3.1-pro-preview",
   "google/gemini-3.7-flash",
   "google/gemini-3.8-flash",
+  "google/gemini-4-carbon",
+  "google/gemini-4-neon",
+  "google/gemini-helium",
 ]);
 const GEMINI_SUPPORTED_THINKING = new Map<string, Set<ThinkingSelection>>();
-for (const id of GEMINI_THINKING_MODEL_IDS) GEMINI_SUPPORTED_THINKING.set(id, new Set<ThinkingSelection>(["low", "medium", "high"]));
+for (const id of GEMINI_THINKING_MODEL_IDS) {
+  if (id === "google/gemini-helium") {
+    GEMINI_SUPPORTED_THINKING.set(id, new Set<ThinkingSelection>(["minimal", "low", "medium", "high", "xhigh"]));
+  } else if (id === "google/gemini-4-neon") {
+    GEMINI_SUPPORTED_THINKING.set(id, new Set<ThinkingSelection>(["low", "medium", "high", "xhigh"]));
+  } else {
+    GEMINI_SUPPORTED_THINKING.set(id, new Set<ThinkingSelection>(["low", "medium", "high"]));
+  }
+}
 const OPENAI_VENDOR = BUILTIN_OPENROUTER_VENDORS.find((v) => v.id === "openai")!;
 const OPENAI_MODEL_IDS = new Set(OPENAI_VENDOR.models.map((m) => m.id));
 const OPENAI_ASTRA_MODEL_IDS = new Set([
   "openai/gpt-6-astra",
+  "openai/gpt-6.3-astra",
   "openai/gpt-astra-latest",
+  "~openai/gpt-astra-latest",
 ]);
 const OPENAI_ASTRA_PRO_IDS = new Set([
   "openai/gpt-6-astra-pro",
@@ -226,9 +257,12 @@ const OPENAI_GPT56_MODEL_IDS = new Set([
   "openai/gpt-5.6-luna", "openai/gpt-5.6-luna-pro",
 ]);
 
-// Claude 5.5 on OpenRouter always thinks: the route editor shows the fixed
+// Claude 5.5/5.6/Fable 5.2 on OpenRouter always think: the route editor shows the fixed
 // state and must never rewrite a saved `thinking` value to `normal`.
 const ANTHROPIC_THINKING_ONLY_IDS = new Set([
+  "anthropic/claude-fable-5.2",
+  "anthropic/claude-opus-5.6",
+  "anthropic/claude-sonnet-5.6",
   "anthropic/claude-opus-5.5",
   "anthropic/claude-sonnet-5.5",
   "anthropic/claude-haiku-5.5",

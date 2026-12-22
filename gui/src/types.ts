@@ -98,6 +98,7 @@ export interface McpTargetConfig {
   model?: string;
   thinking_mode?: string;
   reasoning_effort?: string;
+  hidden?: boolean;
 }
 
 export function getMcpTargetKey(providerId: string, profileId?: string | null): string {

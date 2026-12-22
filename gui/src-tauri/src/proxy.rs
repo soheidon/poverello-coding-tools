@@ -1454,7 +1454,12 @@ fn apply_route_request_transforms(body: &mut serde_json::Value, entry: &ModelRou
         if let Some(obj) = body.as_object_mut() {
             obj.remove("thinking");
         }
-    } else if entry.provider_id == "minimax" && entry.upstream_model == "MiniMax-M3.1-Flash" {
+    } else if entry.provider_id == "minimax"
+        && matches!(
+            entry.upstream_model.as_str(),
+            "MiniMax-M4" | "MiniMax-M4-Highspeed" | "MiniMax-M3.1-Flash"
+        )
+    {
         let client_effort = body
             .get("output_config")
             .and_then(|oc| oc.get("effort"))
@@ -1503,6 +1508,35 @@ fn apply_tencent_hy4_reasoning(route: &ModelRouteEntry, body: &mut serde_json::V
     let Some(obj) = body.as_object_mut() else {
         return;
     };
+
+    // Hy4 Flash (ON/OFF, default ON): never send effort; emit reasoning.enabled=false only on OFF.
+    if route.upstream_model == "tencent/hy4-flash" {
+        obj.remove("reasoning_effort");
+        match route.thinking_mode_raw.as_deref() {
+            Some("normal") => {
+                obj.remove("thinking");
+                obj.insert("reasoning".to_string(), json!({"enabled": false}));
+            }
+            Some("thinking") => {
+                obj.remove("thinking");
+                obj.remove("reasoning");
+            }
+            _ => {
+                let is_disabled = obj
+                    .get("thinking")
+                    .and_then(|thinking| thinking.get("type"))
+                    .and_then(|kind| kind.as_str())
+                    == Some("disabled");
+                obj.remove("thinking");
+                if is_disabled {
+                    obj.insert("reasoning".to_string(), json!({"enabled": false}));
+                } else {
+                    obj.remove("reasoning");
+                }
+            }
+        }
+        return;
+    }
 
     match route.thinking_mode_raw.as_deref() {
         Some("thinking") => {
@@ -3323,6 +3357,18 @@ async fn proxy_messages(
                 // Remove BOTH thinking AND reasoning from body.
                 obj.remove("thinking");
                 obj.remove("reasoning");
+            } else if matches!(
+                entry.upstream_model.as_str(),
+                "inclusionai/ling-3.2-flash" | "inclusionai/ling-3.2-air"
+            ) {
+                // Ling 3.2 Flash / Air (ON/OFF, default ON): never send effort; emit reasoning.enabled=false only on OFF.
+                obj.remove("thinking");
+                obj.remove("reasoning_effort");
+                if matches!(entry.thinking_mode_raw.as_deref(), Some("normal")) {
+                    obj.insert("reasoning".to_string(), json!({"enabled": false}));
+                } else {
+                    obj.remove("reasoning");
+                }
             } else if is_ling_free_model(&entry.upstream_model) {
                 // Ling 3.0 Flash Free: thinking optional (off/on).
                 // Always normalize — never passthrough unknown state.
@@ -3366,6 +3412,7 @@ async fn proxy_messages(
     if uses_stepfun_reasoning {
         if let Some(obj) = body.as_object_mut() {
             let is_step35 = entry.upstream_model == "stepfun/step-3.5-flash";
+            let is_step5 = entry.upstream_model == "stepfun/step-5";
 
             match entry.thinking_mode_raw.as_deref() {
                 Some("thinking") => {
@@ -3373,6 +3420,15 @@ async fn proxy_messages(
                     if is_step35 {
                         // Step 3.5: thinking forced, no effort options
                         obj.insert("reasoning".to_string(), json!({"enabled": true}));
+                    } else if is_step5 {
+                        // Step 5: ON fixed, low / medium / high / xhigh / max (default max)
+                        let reasoning = match entry.reasoning_effort.as_deref() {
+                            Some(effort @ ("low" | "medium" | "high" | "xhigh" | "max")) => {
+                                json!({"effort": effort})
+                            }
+                            _ => json!({"effort": "max"}),
+                        };
+                        obj.insert("reasoning".to_string(), reasoning);
                     } else {
                         // Step 3.7: low / medium / high
                         let reasoning = match entry.reasoning_effort.as_deref() {
@@ -3389,6 +3445,8 @@ async fn proxy_messages(
                     obj.remove("thinking");
                     if is_step35 {
                         obj.insert("reasoning".to_string(), json!({"enabled": true}));
+                    } else if is_step5 {
+                        obj.insert("reasoning".to_string(), json!({"effort": "max"}));
                     } else {
                         obj.insert("reasoning".to_string(), json!({"effort": "medium"}));
                     }
@@ -3967,10 +4025,13 @@ pub async fn run_proxy_server(
 /// Normalize a saved/legacy Gemini effort to the supported OpenRouter values.
 pub fn normalize_gemini_reasoning_effort(model: &str, effort: &str) -> &'static str {
     match effort {
-        "minimal" if model == "google/gemini-3.5-flash-lite" => "minimal",
+        "minimal" if matches!(model, "google/gemini-3.5-flash-lite" | "google/gemini-helium") => {
+            "minimal"
+        }
         "low" => "low",
         "medium" => "medium",
         "high" => "high",
+        "xhigh" if matches!(model, "google/gemini-4-neon" | "google/gemini-helium") => "xhigh",
         "xhigh" | "max" | "minimal" => "high",
         _ => "high",
     }
@@ -3987,12 +4048,21 @@ fn apply_gemini_reasoning(
     obj.remove("thinking");
     obj.remove("reasoning_effort");
 
+    let default_effort = if matches!(
+        upstream_model,
+        "google/gemini-4-carbon" | "google/gemini-4-neon" | "google/gemini-helium"
+    ) {
+        "medium"
+    } else {
+        "high"
+    };
+
     let effort = match thinking_mode {
-        Some("normal") => "high",
+        Some("normal") => default_effort,
         Some("thinking") => reasoning_effort
             .map(|e| normalize_gemini_reasoning_effort(upstream_model, e))
-            .unwrap_or("high"),
-        _ => "high",
+            .unwrap_or(default_effort),
+        _ => default_effort,
     };
 
     obj.insert("reasoning".to_string(), serde_json::json!({ "effort": effort }));
@@ -4069,7 +4139,7 @@ fn apply_openai_gpt61_sol_reasoning(
 /// - deepseek/deepseek-v4-pro-0813: high -> high, max/xhigh -> max, low -> high, other -> high
 pub fn normalize_openrouter_deepseek_reasoning_effort(model: &str, effort: &str) -> &'static str {
     match model {
-        "deepseek/deepseek-v4.1-flash" => match effort {
+        "deepseek/deepseek-v4.1-flash" | "deepseek/deepseek-v4.1-flash-1214" => match effort {
             "low" => "low",
             "high" => "high",
             "max" | "xhigh" => "max",
@@ -4087,7 +4157,8 @@ pub fn normalize_openrouter_deepseek_reasoning_effort(model: &str, effort: &str)
 
 /// Translate saved thinking_mode + reasoning_effort into OpenRouter reasoning JSON for DeepSeek models.
 /// Only translates when thinking_mode is explicitly configured:
-/// - "normal" -> removes thinking/reasoning_effort, inserts {"reasoning": {"enabled": false}}
+/// - "normal" -> removes thinking/reasoning_effort, inserts {"reasoning": {"effort": "none"}} for deepseek-v4.1-flash-1214,
+///   or {"reasoning": {"enabled": false}} for other OpenRouter DeepSeek models.
 /// - "thinking" -> removes thinking/reasoning_effort, inserts {"reasoning": {"effort": <normalized_effort>}}
 /// - None / unset -> does NOT insert reasoning or modify body (preserves OpenRouter unset behavior).
 fn apply_openrouter_deepseek_reasoning(
@@ -4100,10 +4171,17 @@ fn apply_openrouter_deepseek_reasoning(
         Some("normal") => {
             obj.remove("thinking");
             obj.remove("reasoning_effort");
-            obj.insert(
-                "reasoning".to_string(),
-                serde_json::json!({ "enabled": false }),
-            );
+            if model == "deepseek/deepseek-v4.1-flash-1214" {
+                obj.insert(
+                    "reasoning".to_string(),
+                    serde_json::json!({ "effort": "none" }),
+                );
+            } else {
+                obj.insert(
+                    "reasoning".to_string(),
+                    serde_json::json!({ "enabled": false }),
+                );
+            }
         }
         Some("thinking") => {
             obj.remove("thinking");

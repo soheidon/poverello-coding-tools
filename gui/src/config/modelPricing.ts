@@ -14,6 +14,22 @@ export interface ModelPricing {
 }
 
 export const MODEL_PRICING: Record<string, ModelPricing> = {
+  // ── Anthropic Direct ──
+  "claude-opus-5-6": {
+    inputPerMillionUsd: 4.00,
+    outputPerMillionUsd: 20.00,
+    cachedInputPerMillionUsd: 0.20,
+    verifiedAt: "2026-12-23",
+    sourceUrl: "https://www.anthropic.com/pricing",
+  },
+  "claude-sonnet-5-6": {
+    inputPerMillionUsd: 2.00,
+    outputPerMillionUsd: 10.00,
+    cachedInputPerMillionUsd: 0.10,
+    verifiedAt: "2026-12-23",
+    sourceUrl: "https://www.anthropic.com/pricing",
+  },
+
   // ── DeepSeek ──
   "deepseek-flash": {
     inputPerMillionUsd: 0.15,
@@ -98,12 +114,26 @@ export const MODEL_PRICING: Record<string, ModelPricing> = {
   },
 
   // ── MiniMax ──
+  "MiniMax-M4": {
+    inputPerMillionUsd: 0.80,
+    outputPerMillionUsd: 3.10,
+    cachedInputPerMillionUsd: 0.05,
+    verifiedAt: "2026-12-23",
+    sourceUrl: "https://platform.minimax.io/docs/pricing/overview.md",
+  },
+  "MiniMax-M4-Highspeed": {
+    inputPerMillionUsd: 1.60,
+    outputPerMillionUsd: 6.20,
+    cachedInputPerMillionUsd: 0.10,
+    verifiedAt: "2026-12-23",
+    sourceUrl: "https://platform.minimax.io/docs/pricing/overview.md",
+  },
   "MiniMax-M3.1-Flash": {
     inputPerMillionUsd: 0.15,
     outputPerMillionUsd: 0.60,
     cachedInputPerMillionUsd: 0.015,
-    verifiedAt: "2026-10-31",
-    sourceUrl: "https://www.minimax.io/blog/minimax-m31f",
+    verifiedAt: "2026-12-23",
+    sourceUrl: "https://platform.minimax.io/docs/pricing/overview.md",
   },
   "MiniMax-M3": {
     inputPerMillionUsd: 0.30,
@@ -130,22 +160,22 @@ export const MODEL_PRICING: Record<string, ModelPricing> = {
   },
 
   // ── Kimi / Moonshot ──
-  // K3.1 Pro / Highspeed USD values are reference display values derived from the official CNY tariff; they are not provider-billed USD list prices.
+  // K3.1 Pro / Highspeed use official USD list prices; cache writes are billed separately.
   "kimi-k3.1-pro": {
-    inputPerMillionUsd: 1.949,
-    outputPerMillionUsd: 10.195,
-    cachedInputPerMillionUsd: 0.195,
-    pricingNoteKey: "modelPricing.notes.cnyReference",
-    verifiedAt: "2026-10-31",
-    sourceUrl: "https://platform.kimi.com",
+    inputPerMillionUsd: 2.00,
+    outputPerMillionUsd: 10.00,
+    cachedInputPerMillionUsd: 0.20,
+    pricingNoteKey: "modelPricing.notes.kimiOfficialUsd",
+    verifiedAt: "2026-12-23",
+    sourceUrl: "https://platform.kimi.ai/",
   },
   "kimi-k3.1-pro-highspeed": {
-    inputPerMillionUsd: 3.898,
-    outputPerMillionUsd: 20.391,
-    cachedInputPerMillionUsd: 0.195,
-    pricingNoteKey: "modelPricing.notes.cnyReference",
-    verifiedAt: "2026-10-31",
-    sourceUrl: "https://platform.kimi.com",
+    inputPerMillionUsd: 4.00,
+    outputPerMillionUsd: 20.00,
+    cachedInputPerMillionUsd: 0.20,
+    pricingNoteKey: "modelPricing.notes.kimiOfficialUsd",
+    verifiedAt: "2026-12-23",
+    sourceUrl: "https://platform.kimi.ai/",
   },
   "kimi-k3": {
     inputPerMillionUsd: 3.00,
@@ -179,6 +209,13 @@ export const MODEL_PRICING: Record<string, ModelPricing> = {
   },
 
   // ── GLM (Z.ai Direct API) ──
+  "zai:glm-5.4": {
+    inputPerMillionUsd: 1.40,
+    outputPerMillionUsd: 4.40,
+    cachedInputPerMillionUsd: 0.26,
+    verifiedAt: "2026-12-23",
+    sourceUrl: "https://docs.z.ai/guides/overview/pricing",
+  },
   "zai:glm-5.2": {
     inputPerMillionUsd: 1.40,
     outputPerMillionUsd: 4.40,

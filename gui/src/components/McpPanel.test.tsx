@@ -269,4 +269,81 @@ describe("McpPanel - DeepSeek PEAK/VALLEY Badge", () => {
     expect(tile).not.toBeNull();
     expect(tile.textContent).toContain("GPT-6 Astra");
   });
+
+  it("keeps MCP Plan dashboard visibility independent from Claude Gateway hidden flags", async () => {
+    const decoupledConfig: GatewayConfig = {
+      ...dummyConfig,
+      active_provider: "anthropic",
+      providers: {
+        ...dummyConfig.providers,
+        deepseek: {
+          ...dummyConfig.providers.deepseek,
+          hidden: false, // visible in Gateway, hidden in MCP
+        },
+        minimax: {
+          ...dummyConfig.providers.minimax,
+          hidden: true, // hidden in Gateway, visible in MCP
+        },
+        openrouter: {
+          ...dummyConfig.providers.deepseek,
+          display_name: "OpenRouter",
+          hidden: true, // hidden in Gateway
+          profiles: [
+            {
+              id: "hidden-in-gw",
+              display_name: "OR Hidden In GW",
+              hidden: true,
+              model_map: {},
+              visible_models: [],
+              models: {
+                "claude-opus-5": {
+                  upstream_model: "openai/gpt-6-luna",
+                  thinking_mode: "thinking",
+                  reasoning_effort: "high",
+                },
+              },
+            },
+            {
+              id: "hidden-in-mcp",
+              display_name: "OR Hidden In MCP",
+              hidden: false,
+              model_map: {},
+              visible_models: [],
+              models: {
+                "claude-opus-5": {
+                  upstream_model: "openai/gpt-6-luna",
+                  thinking_mode: "thinking",
+                  reasoning_effort: "high",
+                },
+              },
+            },
+          ],
+        },
+      },
+    };
+
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_mcp_config") {
+        return {
+          targets: {
+            deepseek: { hidden: true },
+            minimax: { hidden: false },
+            "openrouter:hidden-in-mcp": { hidden: true },
+          },
+        };
+      }
+      if (cmd === "get_mcp_status") return { ready: true };
+      if (cmd === "check_all_api_keys") return {};
+      return null;
+    });
+
+    render(<McpPanel config={decoupledConfig} refreshConfig={vi.fn().mockResolvedValue(undefined)} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("MiniMax")).toBeInTheDocument();
+    });
+    expect(screen.getByText("OR Hidden In GW")).toBeInTheDocument();
+    expect(screen.queryByText("DeepSeek")).not.toBeInTheDocument();
+    expect(screen.queryByText("OR Hidden In MCP")).not.toBeInTheDocument();
+  });
 });

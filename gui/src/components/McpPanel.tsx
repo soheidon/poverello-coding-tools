@@ -3,7 +3,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "../i18n";
 import type { GatewayConfig, McpConfig, McpStatus, AllApiKeyStatus } from "../types";
 import { getMcpTargetKey } from "../types";
-import { getVisibleOpenRouterProfiles } from "../dashboardTiles";
 import { getDeepSeekPricingStatus } from "../config/deepseekSchedule";
 import { MODEL_CAPABILITIES } from "../modelCapabilities";
 import { getModelDisplayName } from "../config/modelDisplayNames";
@@ -85,20 +84,25 @@ export default function McpPanel({ config, refreshConfig }: McpPanelProps) {
     void refreshMcp();
   }, [refreshMcp]);
 
-  const selectedProviderId = mcpConfig.provider ?? config?.active_provider ?? "deepseek";
+  const selectedProviderId = mcpConfig.provider ?? "deepseek";
 
-  // OpenRouter visible profiles
-  const orVisibleProfiles = useMemo(() => {
+  // OpenRouter profiles (independent of Claude Gateway's `hidden` flag)
+  const allOrProfiles = useMemo(() => {
     const orProvider = config?.providers?.["openrouter"];
-    if (!orProvider?.profiles) return [];
-    return getVisibleOpenRouterProfiles(orProvider.profiles) ?? orProvider.profiles;
+    return orProvider?.profiles ?? [];
   }, [config]);
+
+  const mcpVisibleOrProfiles = useMemo(() => {
+    return allOrProfiles.filter(
+      (prof) => mcpConfig.targets?.[getMcpTargetKey("openrouter", prof.id)]?.hidden !== true,
+    );
+  }, [allOrProfiles, mcpConfig]);
 
   const selectedProfileId =
     selectedProviderId === "openrouter"
       ? mcpConfig.profile_id ??
-        config?.active_openrouter_profile_id ??
-        orVisibleProfiles[0]?.id ??
+        mcpVisibleOrProfiles[0]?.id ??
+        allOrProfiles[0]?.id ??
         ""
       : undefined;
 
@@ -130,7 +134,7 @@ export default function McpPanel({ config, refreshConfig }: McpPanelProps) {
 
     if (!model) {
       if (tile.providerId === "openrouter") {
-        const prof = orVisibleProfiles.find((p) => p.id === tile.profileId);
+        const prof = allOrProfiles.find((p) => p.id === tile.profileId);
         model = prof?.models?.["claude-opus-5"]?.upstream_model ?? "deepseek/deepseek-r1";
         thinking_mode = prof?.models?.["claude-opus-5"]?.thinking_mode ?? "thinking";
         reasoning_effort = prof?.models?.["claude-opus-5"]?.reasoning_effort;
@@ -178,10 +182,10 @@ export default function McpPanel({ config, refreshConfig }: McpPanelProps) {
     const directProviderIds = ["deepseek", "mimo", "zai", "minimax", "kimi", "kimi-code"];
     for (const pid of directProviderIds) {
       const p = config.providers[pid];
-      if (!p || p.hidden) continue;
+      const targetKey = getMcpTargetKey(pid);
+      if (!p || mcpConfig.targets?.[targetKey]?.hidden === true) continue;
 
       const isCurrentActive = selectedProviderId === pid;
-      const targetKey = getMcpTargetKey(pid);
       const targetSaved = mcpConfig.targets?.[targetKey];
 
       const model = isCurrentActive && mcpConfig.model
@@ -220,11 +224,10 @@ export default function McpPanel({ config, refreshConfig }: McpPanelProps) {
       });
     }
 
-    // OpenRouter profiles
+    // OpenRouter profiles (filtered solely by MCP's own per-target `hidden` flag)
     const orProvider = config.providers["openrouter"];
-    if (orProvider && !orProvider.hidden && orVisibleProfiles.length > 0) {
-      for (const prof of orVisibleProfiles) {
-        if (prof.hidden) continue;
+    if (orProvider && mcpVisibleOrProfiles.length > 0) {
+      for (const prof of mcpVisibleOrProfiles) {
         const isCurrentActive = selectedProviderId === "openrouter" && selectedProfileId === prof.id;
         const targetKey = getMcpTargetKey("openrouter", prof.id);
         const targetSaved = mcpConfig.targets?.[targetKey];
@@ -267,7 +270,7 @@ export default function McpPanel({ config, refreshConfig }: McpPanelProps) {
     }
 
     return list;
-  }, [config, selectedProviderId, selectedProfileId, mcpConfig, orVisibleProfiles, t]);
+  }, [config, selectedProviderId, selectedProfileId, mcpConfig, mcpVisibleOrProfiles, t]);
 
   return (
     <div className="dashboard-page" style={{ overflowY: "auto" }}>

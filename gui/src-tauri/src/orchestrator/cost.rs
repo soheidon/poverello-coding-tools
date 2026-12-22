@@ -231,9 +231,41 @@ pub static ANTHROPIC_SONNET_55_UNCACHED: RateSchedule = RateSchedule {
     verification_date: "2026-10-17",
 };
 
+/// Official rates for Anthropic Direct (Verified: 2026-12-23).
+/// - Claude Opus 5.6: Input $4.00/1M tokens = 4,000 nUSD/token; Output $20.00/1M = 20,000 nUSD/token.
+pub static ANTHROPIC_OPUS_56_UNCACHED: RateSchedule = RateSchedule {
+    schedule_id: "anthropic:claude-opus-5-6:2026-12:uncached",
+    provider_id: "anthropic",
+    model_id: "claude-opus-5-6",
+    currency: "USD",
+    input_rate_nanos_per_token: 4_000,
+    output_rate_nanos_per_token: 20_000,
+    source_url: "https://www.anthropic.com/pricing",
+    effective_date: "2026-12",
+    verification_date: "2026-12-23",
+};
+
+/// Official rates for Anthropic Direct (Verified: 2026-12-23).
+/// - Claude Sonnet 5.6: Input $2.00/1M tokens = 2,000 nUSD/token; Output $10.00/1M = 10,000 nUSD/token.
+pub static ANTHROPIC_SONNET_56_UNCACHED: RateSchedule = RateSchedule {
+    schedule_id: "anthropic:claude-sonnet-5-6:2026-12:uncached",
+    provider_id: "anthropic",
+    model_id: "claude-sonnet-5-6",
+    currency: "USD",
+    input_rate_nanos_per_token: 2_000,
+    output_rate_nanos_per_token: 10_000,
+    source_url: "https://www.anthropic.com/pricing",
+    effective_date: "2026-12",
+    verification_date: "2026-12-23",
+};
+
 /// Bundled immutable schedule registry.
-pub static BUNDLED_SCHEDULES: &[RateSchedule] =
-    &[ANTHROPIC_OPUS_55_UNCACHED, ANTHROPIC_SONNET_55_UNCACHED];
+pub static BUNDLED_SCHEDULES: &[RateSchedule] = &[
+    ANTHROPIC_OPUS_56_UNCACHED,
+    ANTHROPIC_SONNET_56_UNCACHED,
+    ANTHROPIC_OPUS_55_UNCACHED,
+    ANTHROPIC_SONNET_55_UNCACHED,
+];
 
 /// Exact matching of provider and model to an immutable pricing schedule.
 /// No fallback to nearby models or alternate providers is permitted.

@@ -378,7 +378,6 @@ export default function PlanFileManagerCard({
         await loadAntigravityPermissionModes();
         const failedMsg =
           t("planManager.permissionToggle.switchFailed") || "権限設定の変更に失敗しました";
-        showPermissionToast("error", failedMsg);
         setError(`${failedMsg}: ${String(e)}`);
       } finally {
         setBusyPermissionSlots((prev) => {
@@ -1544,7 +1543,10 @@ export default function PlanFileManagerCard({
         );
       })()}
       {error && (
-        <div style={{ padding: "6px 10px", marginBottom: 8, backgroundColor: "#fef2f2", color: "#991b1b", borderRadius: 6, fontSize: 12 }}>
+        <div
+          data-testid="plan-manager-error"
+          style={{ padding: "6px 10px", marginBottom: 8, backgroundColor: "#fef2f2", color: "#991b1b", borderRadius: 6, fontSize: 12 }}
+        >
           {error}
         </div>
       )}

@@ -973,15 +973,15 @@ mod tests {
             ..ProviderAdapter::new()
         };
         let mut in_data = input(Some("zai"));
-        in_data.profile.model = None; // Should resolve to glm-5.3
+        in_data.profile.model = None; // Should resolve to glm-5.4
         let output = adapter.execute(&in_data, None).await.unwrap();
         let (headers, body) = rx.recv().unwrap().unwrap();
         server.join().unwrap();
 
-        assert_eq!(body["model"], "glm-5.3");
+        assert_eq!(body["model"], "glm-5.4");
         assert_eq!(body["thinking"], json!({"type": "enabled"}));
         assert_eq!(body["reasoning_effort"], "max");
-        assert_eq!(output.model_used, "glm-5.3");
+        assert_eq!(output.model_used, "glm-5.4");
 
         // Verify headers: x-api-key, anthropic-version, no Authorization
         assert!(headers.contains("x-api-key: test-key"));
@@ -999,15 +999,15 @@ mod tests {
         };
         let mut in_data = input(Some("zai"));
         in_data.profile.model = Some("glm-5.4".into());
-        in_data.profile.thinking_mode = Some("normal".into());
+        in_data.profile.thinking_mode = Some("thinking".into());
         in_data.profile.reasoning_effort = Some("high".into());
         let output = adapter.execute(&in_data, None).await.unwrap();
         let (headers, body) = rx.recv().unwrap().unwrap();
         server.join().unwrap();
 
         assert_eq!(body["model"], "glm-5.4");
-        assert_eq!(body["thinking"], json!({"type": "disabled"}));
-        assert!(body.get("reasoning_effort").is_none());
+        assert_eq!(body["thinking"], json!({"type": "enabled"}));
+        assert_eq!(body["reasoning_effort"], "high");
         assert_eq!(output.model_used, "glm-5.4");
         assert!(headers.contains("x-api-key: test-key"));
         assert!(headers.contains("anthropic-version: 2023-06-01"));

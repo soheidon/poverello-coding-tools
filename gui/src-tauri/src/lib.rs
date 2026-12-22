@@ -11558,16 +11558,14 @@ pub(crate) const ZAI_PROVIDER_ID: &str = "zai";
 /// it finds the pre-rename "Z.ai" name that this provider shipped with.
 pub(crate) const ZAI_DISPLAY_NAME: &str = "GLM";
 /// The only direct GLM model verified against Z.ai's official documentation.
-pub(crate) const ZAI_DEFAULT_MODEL: &str = "glm-5.3";
+pub(crate) const ZAI_DEFAULT_MODEL: &str = "glm-5.4";
 /// GLM models documented for the direct Z.ai provider.
-/// Includes `glm-5.4` (Anthropic-compatible endpoint, pricing currently unknown/unlisted
-/// on standard PAYG while available on GLM Coding Plan) alongside the 5.3 / 5.2 series.
 pub(crate) const ZAI_MODELS_PAY_AS_YOU_GO: [&str; 5] =
     ["glm-5.4", "glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.2"];
-/// Documented GLM models whose thinking may be turned off: GLM-5.4 and GLM-5.2
-/// document `thinking.type: "disabled"` as an accepted value, while the
-/// GLM-5.3 series states that reasoning can no longer be disabled.
-pub(crate) const ZAI_MODELS_THINKING_OPTIONAL: [&str; 2] = ["glm-5.4", "glm-5.2"];
+/// Documented GLM models whose thinking may be turned off: GLM-5.2
+/// documents `thinking.type: "disabled"` as an accepted value, while the
+/// GLM-5.4 / GLM-5.3 series are thinking-only (ON fixed).
+pub(crate) const ZAI_MODELS_THINKING_OPTIONAL: [&str; 1] = ["glm-5.2"];
 /// Reasoning-effort values documented for the GLM-5.2 / GLM-5.3 / GLM-5.4 series.
 /// The wider API enum (medium / xhigh / minimal / none) is not documented as
 /// accepted by these models, so it is never offered or forwarded.
@@ -11601,8 +11599,13 @@ pub(crate) fn zai_default_reasoning_effort(model: &str) -> Option<&'static str> 
 pub(crate) const ANTHROPIC_PROVIDER_ID: &str = "anthropic";
 pub(crate) const ANTHROPIC_DISPLAY_NAME: &str = "Anthropic";
 pub(crate) const ANTHROPIC_DEFAULT_MODEL: &str = "claude-opus-5-5";
-pub(crate) const ANTHROPIC_MODELS: [&str; 3] =
-    ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"];
+pub(crate) const ANTHROPIC_MODELS: [&str; 5] = [
+    "claude-opus-5-6",
+    "claude-sonnet-5-6",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-haiku-5-5",
+];
 pub(crate) const ANTHROPIC_REASONING_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 #[allow(dead_code)]
 pub(crate) const ANTHROPIC_DEFAULT_REASONING_EFFORT: &str = "high";
@@ -11657,6 +11660,8 @@ pub struct McpTargetConfig {
     pub thinking_mode: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -16312,7 +16317,8 @@ mod tests {
         assert_eq!(zai["display_name"], json!(ZAI_DISPLAY_NAME));
         assert_eq!(
             zai["models"]["claude-opus-5"]["upstream_model"],
-            json!(ZAI_DEFAULT_MODEL)
+            json!("glm-5.3"),
+            "an existing saved model is preserved"
         );
         assert_eq!(
             zai["models"]["claude-opus-5"]["reasoning_effort"],
@@ -16447,7 +16453,7 @@ mod tests {
         // Without an explicit contract selection, the documented direct GLM
         // models are allowed by default.
         for model in ["glm-5.4", "glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.2"] {
-            let mode = if model == "glm-5.2" || model == "glm-5.4" {
+            let mode = if model == "glm-5.2" {
                 Some("normal")
             } else {
                 Some("thinking")
@@ -16458,9 +16464,9 @@ mod tests {
             );
         }
         assert!(
-            validate_zai_model_selection(provider, "glm-5.4", Some("thinking"), Some("high"))
-                .is_ok(),
-            "glm-5.4 must also accept thinking mode with supported effort"
+            validate_zai_model_selection(provider, "glm-5.4", Some("normal"), Some("high"))
+                .is_err(),
+            "glm-5.4 is thinking-only (ON fixed) and must reject normal mode"
         );
 
         // Only the documented effort axis is stored.
@@ -20503,6 +20509,66 @@ mod tests {
         assert_eq!(cfg["mcp"]["model"], "glm-5.3");
         assert_eq!(cfg["mcp"]["thinking_mode"], "thinking");
         assert_eq!(cfg["mcp"]["reasoning_effort"], "max");
+    }
+
+    #[test]
+    fn test_apply_update_mcp_config_target_hidden_is_independent_of_gateway() {
+        let mut cfg = json!({
+            "providers": {
+                "deepseek": {
+                    "display_name": "DeepSeek",
+                    "hidden": false
+                },
+                "minimax": {
+                    "display_name": "MiniMax",
+                    "hidden": true
+                }
+            }
+        });
+
+        // Legacy JSON without `hidden` field deserializes cleanly as None.
+        let legacy: McpTargetConfig =
+            serde_json::from_str(r#"{"model":"deepseek-v4-pro"}"#).unwrap();
+        assert_eq!(legacy.hidden, None);
+        let serialized_legacy = serde_json::to_value(&legacy).unwrap();
+        assert!(serialized_legacy.get("hidden").is_none());
+
+        let mut targets = std::collections::HashMap::new();
+        targets.insert(
+            "deepseek".to_string(),
+            McpTargetConfig {
+                model: Some("deepseek-v4-pro".to_string()),
+                thinking_mode: Some("thinking".to_string()),
+                reasoning_effort: Some("high".to_string()),
+                hidden: Some(true),
+            },
+        );
+        targets.insert(
+            "minimax".to_string(),
+            McpTargetConfig {
+                model: Some("MiniMax-M4".to_string()),
+                thinking_mode: None,
+                reasoning_effort: None,
+                hidden: Some(false),
+            },
+        );
+
+        let mcp = McpConfig {
+            provider: Some("minimax".to_string()),
+            profile_id: None,
+            model: Some("MiniMax-M4".to_string()),
+            thinking_mode: None,
+            reasoning_effort: None,
+            targets: Some(targets),
+        };
+
+        let outcome = apply_update_mcp_config(&mut cfg, mcp).unwrap();
+        assert!(outcome.config_changed);
+        assert_eq!(cfg["mcp"]["targets"]["deepseek"]["hidden"], true);
+        assert_eq!(cfg["mcp"]["targets"]["minimax"]["hidden"], false);
+        // Gateway visibility flags remain completely untouched.
+        assert_eq!(cfg["providers"]["deepseek"]["hidden"], false);
+        assert_eq!(cfg["providers"]["minimax"]["hidden"], true);
     }
 
     #[test]

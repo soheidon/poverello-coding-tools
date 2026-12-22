@@ -23,6 +23,7 @@ const MCP_PROVIDER_ORDER = [
   "minimax",
   "kimi",
   "kimi-code",
+  "anthropic",
   "openrouter",
 ];
 
@@ -514,19 +515,29 @@ export default function McpSettingPanel({ config, refreshConfig }: McpSettingPan
           const supportsReasoningEffort = caps?.supportsReasoningEffort || !!caps?.forcedReasoningEffort;
           const forcedOptions = caps?.forcedThinkingOptions;
 
+          const isTargetVisible = mcpConfig.targets?.[targetKey]?.hidden !== true;
+          const visibleOrProfileCount =
+            providerId === "openrouter"
+              ? orProfiles.filter(
+                  (prof) => mcpConfig.targets?.[getMcpTargetKey("openrouter", prof.id)]?.hidden !== true,
+                ).length
+              : 0;
+
           // Summary string for header
           const modelDisplay =
             providerId === "openrouter"
               ? getOpenRouterModelDisplayName(setting.model)
               : getModelDisplayName(setting.model, providerId);
           const summaryText =
-            (setting.thinking_mode === "thinking_only" || policy === "thinking_only") && (!supportsReasoningEffort || !setting.reasoning_effort)
-              ? `${modelDisplay} (${t("apiKeyPanel.thinkingOnly")})`
-              : setting.thinking_mode === "thinking" || (policy === "thinking_only" && supportsReasoningEffort)
-                ? (supportsReasoningEffort && setting.reasoning_effort
-                    ? `${modelDisplay} (${setting.reasoning_effort})`
-                    : `${modelDisplay} (${t("apiKeyPanel.thinkingModeOn")})`)
-                : `${modelDisplay} (${t("apiKeyPanel.normalMode")})`;
+            providerId === "openrouter" && orProfiles.length > 0
+              ? `${modelDisplay} (${visibleOrProfileCount}/${orProfiles.length})`
+              : (setting.thinking_mode === "thinking_only" || policy === "thinking_only") && (!supportsReasoningEffort || !setting.reasoning_effort)
+                ? `${modelDisplay} (${t("apiKeyPanel.thinkingOnly")})`
+                : setting.thinking_mode === "thinking" || (policy === "thinking_only" && supportsReasoningEffort)
+                  ? (supportsReasoningEffort && setting.reasoning_effort
+                      ? `${modelDisplay} (${setting.reasoning_effort})`
+                      : `${modelDisplay} (${t("apiKeyPanel.thinkingModeOn")})`)
+                  : `${modelDisplay} (${t("apiKeyPanel.normalMode")})`;
 
           return (
             <div key={provider.id} style={{ borderBottom: isLast ? "none" : "1px solid #e5e7eb" }}>
@@ -553,6 +564,22 @@ export default function McpSettingPanel({ config, refreshConfig }: McpSettingPan
               >
                 <div style={{ ...COL_STYLE, fontSize: 14, color: "#6b7280", userSelect: "none", padding: "6px 4px 6px 8px", minWidth: 28 }}>
                   {isExpanded ? "▾" : "▸"}
+                </div>
+
+                <div
+                  style={{ ...COL_STYLE, padding: "6px 6px 6px 0", display: "flex", alignItems: "center" }}
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <input
+                    type="checkbox"
+                    aria-label={`${provider.name} - ${t("mcpSettings.showOnDashboard")}`}
+                    data-testid={`mcp-visibility-toggle-${targetKey}`}
+                    checked={isTargetVisible}
+                    disabled={saving || (providerId === "openrouter" && orProfiles.length === 0)}
+                    onChange={(e) => {
+                      void handleSaveTarget(targetKey, { hidden: !e.target.checked });
+                    }}
+                  />
                 </div>
 
                 <div style={{ ...COL_STYLE, fontWeight: 600, minWidth: 130, fontSize: 13, padding: "6px 4px" }}>

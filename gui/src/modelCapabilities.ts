@@ -104,6 +104,7 @@ export const PROVIDER_MODELS: Record<string, string[]> = Object.fromEntries(
 );
 
 export const OPENAI_REASONING_MODEL_IDS = new Set([
+  "openai/gpt-6.3-astra",
   "openai/gpt-6.2-sol",
   "openai/gpt-6.2-sol-pro",
   "openai/gpt-6.2-astra",
@@ -111,12 +112,14 @@ export const OPENAI_REASONING_MODEL_IDS = new Set([
   "openai/gpt-6.1-sol",
   "openai/gpt-6.1-sol-pro",
   "openai/gpt-6.1-terra",
+  "openai/gpt-6.1-terra-pro",
   "openai/gpt-6-sol",
   "openai/gpt-6-sol-pro",
   "openai/gpt-6-luna",
   "openai/gpt-6-luna-pro",
   "openai/gpt-6-astra",
   "openai/gpt-6-astra-pro",
+  "~openai/gpt-astra-latest",
   "openai/gpt-astra-latest",
   "openai/gpt-5.6-sol",
   "openai/gpt-5.6-sol-pro",
@@ -153,7 +156,7 @@ export function isKnownModel(upstreamModel: string): boolean {
 // the shared catalog's `providers` array (which includes `zai`).
 // `DIRECT_PROVIDER_MODELS` is retained for fallback compatibility.
 const DIRECT_PROVIDER_MODELS: Record<string, string[]> = {
-  zai: ["glm-5.4", "glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.2"],
+  zai: ["glm-5.4", "glm-5.3-flash", "glm-5.3-flashx"],
 };
 
 // For the ApiKeyPanel and other panels: get the selectable models for a provider

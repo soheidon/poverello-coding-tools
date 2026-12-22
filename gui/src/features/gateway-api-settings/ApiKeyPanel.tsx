@@ -97,7 +97,7 @@ export function ModelSelector({
   // "(Legacy / saved)" option instead of the custom entry.
   const isZai = providerId === "zai";
   const isAnthropic = providerId === "anthropic";
-  const glmModels = ["glm-5.4", "glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.2"];
+  const glmModels = providerModels.length > 0 ? providerModels : ["glm-5.4", "glm-5.3-flash", "glm-5.3-flashx"];
   const modelOptions: string[] = isZai ? glmModels : providerModels;
   const savedIsUnavailableOnContract = false;
   const isLegacySaved = !!currentUpstream && currentUpstream !== "—" &&
