@@ -87,11 +87,31 @@ export function getOpenRouterModelDisplayName(modelId: string): string {
     : modelId;
 }
 
+const openRouterVisibleOrder: string[] =
+  (modelCatalog as { providers?: Array<{ id: string; modelIds: string[] }> }).providers?.find(
+    (p) => p.id === "openrouter",
+  )?.modelIds ?? [];
+const openRouterVisibleSet = new Set(openRouterVisibleOrder);
+
+export function getVisibleOpenRouterModels(): string[] {
+  return openRouterVisibleOrder.filter((id) => !id.includes(":batch"));
+}
+
 export function getOpenRouterVendorModels(vendorId: string): string[] {
   const normalizedVendor = vendorId.toLowerCase();
-  return Object.entries(BUILTIN_OPENROUTER_MODELS)
-    .filter(([id, entry]) => entry.vendor.toLowerCase() === normalizedVendor && !id.includes(":batch"))
+  const filtered = Object.entries(BUILTIN_OPENROUTER_MODELS)
+    .filter(
+      ([id, entry]) =>
+        entry.vendor.toLowerCase() === normalizedVendor &&
+        !id.includes(":batch") &&
+        (openRouterVisibleSet.size === 0 || openRouterVisibleSet.has(id)),
+    )
     .map(([id]) => id);
+  return filtered.sort((a, b) => {
+    const ai = openRouterVisibleOrder.indexOf(a);
+    const bi = openRouterVisibleOrder.indexOf(b);
+    return (ai === -1 ? 999 : ai) - (bi === -1 ? 999 : bi);
+  });
 }
 
 export function getOpenRouterProfileVendor(profile?: {

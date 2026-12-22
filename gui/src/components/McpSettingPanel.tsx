@@ -7,7 +7,7 @@ import { getMcpTargetKey } from "../types";
 import { MODEL_CAPABILITIES, MODEL_CATALOG, getProviderModels, isKnownModel, isOpenAiReasoningModel } from "../modelCapabilities";
 import { getModelDisplayName } from "../config/modelDisplayNames";
 import {
-  getOpenRouterModelsForProfile,
+  getVisibleOpenRouterModels,
   getOpenRouterModelDisplayName,
 } from "../config/builtinOpenRouter";
 
@@ -83,7 +83,6 @@ export default function McpSettingPanel({ config, refreshConfig }: McpSettingPan
   tRef.current = t;
   const [mcpConfig, setMcpConfig] = useState<McpConfig>({});
   const [expandedProviders, setExpandedProviders] = useState<Set<string>>(new Set());
-  const [selectedOrProfileId, setSelectedOrProfileId] = useState<string>("");
   const [saving, setSaving] = useState(false);
   const [savedMessage, setSavedMessage] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -294,37 +293,20 @@ export default function McpSettingPanel({ config, refreshConfig }: McpSettingPan
     not_attempted: "antigravity.commandInstallOutcomeNotAttempted",
   } as const satisfies Record<AntigravityCommandInstallOutcome, TranslationKey>;
 
-  // Active top-level target key
+  // Active top-level target key (OpenRouter uses a single MCP target key "openrouter")
   const activeProviderId = mcpConfig.provider ?? config?.active_provider ?? "deepseek";
-  const activeProfileId =
-    activeProviderId === "openrouter"
-      ? mcpConfig.profile_id ?? config?.active_openrouter_profile_id ?? ""
-      : null;
-  const activeTargetKey = getMcpTargetKey(activeProviderId, activeProfileId);
+  const activeTargetKey = getMcpTargetKey(activeProviderId);
 
-  // MCP profile availability is independent of dashboard visibility.
-  const orProfiles = useMemo(() => {
-    const orProvider = config?.providers?.["openrouter"];
-    if (!orProvider?.profiles) return [];
-    return orProvider.profiles;
-  }, [config]);
-
-  // Set initial selected OpenRouter profile if empty
-  useEffect(() => {
-    if (!selectedOrProfileId && orProfiles.length > 0) {
-      const initial = activeProfileId || orProfiles[0].id;
-      setSelectedOrProfileId(initial);
-    }
-  }, [orProfiles, activeProfileId, selectedOrProfileId]);
+  const visibleOpenRouterModels = useMemo(() => getVisibleOpenRouterModels(), []);
 
   /**
-   * Helper: Resolve effective setting for a targetKey following user's resolution order:
+   * Helper: Resolve effective setting for a targetKey following resolution order:
    * 1. targets[targetKey]
    * 2. If targetKey == activeTargetKey, existing top-level mcpConfig
-   * 3. Gateway config defaults
+   * 3. Legacy per-profile fallback (for OpenRouter) or Gateway config defaults
    */
   const resolveTargetSetting = useCallback(
-    (targetKey: string, providerId: string, profileId?: string | null): {
+    (targetKey: string, providerId: string): {
       model: string;
       thinking_mode: string;
       reasoning_effort: string;
@@ -344,19 +326,21 @@ export default function McpSettingPanel({ config, refreshConfig }: McpSettingPan
         reasoning_effort = reasoning_effort || mcpConfig.reasoning_effort;
       }
 
-      // 3. Provider/Profile defaults from config
+      // 3. Provider defaults from config
       if (providerId === "openrouter") {
-        const prof = orProfiles.find((p) => p.id === (profileId || selectedOrProfileId)) ?? orProfiles[0];
-        const defaultOpus = prof?.models?.["claude-opus-5"];
-        model = model || defaultOpus?.upstream_model || "deepseek/deepseek-r1";
-        thinking_mode = thinking_mode || defaultOpus?.thinking_mode || "thinking";
+        const legacyProfileId = mcpConfig.profile_id || config?.active_openrouter_profile_id;
+        const legacySaved = legacyProfileId
+          ? mcpConfig.targets?.[getMcpTargetKey("openrouter", legacyProfileId)]
+          : undefined;
+        model = model || legacySaved?.model || visibleOpenRouterModels[0] || "openai/gpt-6.3-astra";
+        thinking_mode = thinking_mode || legacySaved?.thinking_mode || "thinking";
         if (reasoning_effort === undefined || reasoning_effort === "") {
-          reasoning_effort = model === defaultOpus?.upstream_model ? defaultOpus?.reasoning_effort : undefined;
+          reasoning_effort = legacySaved?.reasoning_effort;
         }
       } else {
         const p = config?.providers?.[providerId];
         const defaultOpus = p?.models?.["claude-opus-5"];
-        model = model || defaultOpus?.upstream_model || p?.default_model || (providerId === "zai" ? "glm-5.3" : "deepseek-v4-pro");
+        model = model || defaultOpus?.upstream_model || p?.default_model || (providerId === "zai" ? "glm-5.4" : "deepseek-v4.1-flash-1214");
         thinking_mode = thinking_mode || defaultOpus?.thinking_mode || "thinking";
         if (reasoning_effort === undefined || reasoning_effort === "") {
           reasoning_effort = model === defaultOpus?.upstream_model ? defaultOpus?.reasoning_effort : undefined;
@@ -401,7 +385,7 @@ export default function McpSettingPanel({ config, refreshConfig }: McpSettingPan
         reasoning_effort: reasoning_effort || "",
       };
     },
-    [mcpConfig, activeTargetKey, orProfiles, selectedOrProfileId, config]
+    [mcpConfig, activeTargetKey, visibleOpenRouterModels, config]
   );
 
   // Save changes to targets[targetKey] and mirror to top-level if targetKey is active
@@ -427,6 +411,9 @@ export default function McpSettingPanel({ config, refreshConfig }: McpSettingPan
 
       // If editing currently active target, mirror to top-level
       if (targetKey === activeTargetKey) {
+        if (targetKey === "openrouter") {
+          nextMcp.profile_id = undefined;
+        }
         if (updatedTarget.model !== undefined) nextMcp.model = updatedTarget.model;
         if (updatedTarget.thinking_mode !== undefined) nextMcp.thinking_mode = updatedTarget.thinking_mode;
         if (updatedTarget.reasoning_effort !== undefined) nextMcp.reasoning_effort = updatedTarget.reasoning_effort;
@@ -478,24 +465,15 @@ export default function McpSettingPanel({ config, refreshConfig }: McpSettingPan
           };
 
           // For summary calculation
-          const targetKey =
-            providerId === "openrouter"
-              ? getMcpTargetKey("openrouter", selectedOrProfileId || orProfiles[0]?.id)
-              : getMcpTargetKey(providerId);
+          const targetKey = getMcpTargetKey(providerId);
 
-          const setting = resolveTargetSetting(
-            targetKey,
-            providerId,
-            providerId === "openrouter" ? selectedOrProfileId || orProfiles[0]?.id : undefined
-          );
+          const setting = resolveTargetSetting(targetKey, providerId);
 
           // Get available models
           const availableModels: string[] = [];
           if (providerId === "openrouter") {
-            const prof = orProfiles.find((p) => p.id === (selectedOrProfileId || orProfiles[0]?.id));
-            const profileModels = getOpenRouterModelsForProfile(prof);
-            const list = [...profileModels];
-            if (setting.model && !profileModels.includes(setting.model)) {
+            const list = [...visibleOpenRouterModels];
+            if (setting.model && !visibleOpenRouterModels.includes(setting.model)) {
               list.push(setting.model);
             }
             availableModels.push(...list);
@@ -516,12 +494,6 @@ export default function McpSettingPanel({ config, refreshConfig }: McpSettingPan
           const forcedOptions = caps?.forcedThinkingOptions;
 
           const isTargetVisible = mcpConfig.targets?.[targetKey]?.hidden !== true;
-          const visibleOrProfileCount =
-            providerId === "openrouter"
-              ? orProfiles.filter(
-                  (prof) => mcpConfig.targets?.[getMcpTargetKey("openrouter", prof.id)]?.hidden !== true,
-                ).length
-              : 0;
 
           // Summary string for header
           const modelDisplay =
@@ -529,15 +501,13 @@ export default function McpSettingPanel({ config, refreshConfig }: McpSettingPan
               ? getOpenRouterModelDisplayName(setting.model)
               : getModelDisplayName(setting.model, providerId);
           const summaryText =
-            providerId === "openrouter" && orProfiles.length > 0
-              ? `${modelDisplay} (${visibleOrProfileCount}/${orProfiles.length})`
-              : (setting.thinking_mode === "thinking_only" || policy === "thinking_only") && (!supportsReasoningEffort || !setting.reasoning_effort)
-                ? `${modelDisplay} (${t("apiKeyPanel.thinkingOnly")})`
-                : setting.thinking_mode === "thinking" || (policy === "thinking_only" && supportsReasoningEffort)
-                  ? (supportsReasoningEffort && setting.reasoning_effort
-                      ? `${modelDisplay} (${setting.reasoning_effort})`
-                      : `${modelDisplay} (${t("apiKeyPanel.thinkingModeOn")})`)
-                  : `${modelDisplay} (${t("apiKeyPanel.normalMode")})`;
+            (setting.thinking_mode === "thinking_only" || policy === "thinking_only") && (!supportsReasoningEffort || !setting.reasoning_effort)
+              ? `${modelDisplay} (${t("apiKeyPanel.thinkingOnly")})`
+              : setting.thinking_mode === "thinking" || (policy === "thinking_only" && supportsReasoningEffort)
+                ? (supportsReasoningEffort && setting.reasoning_effort
+                    ? `${modelDisplay} (${setting.reasoning_effort})`
+                    : `${modelDisplay} (${t("apiKeyPanel.thinkingModeOn")})`)
+                : `${modelDisplay} (${t("apiKeyPanel.normalMode")})`;
 
           return (
             <div key={provider.id} style={{ borderBottom: isLast ? "none" : "1px solid #e5e7eb" }}>
@@ -575,7 +545,7 @@ export default function McpSettingPanel({ config, refreshConfig }: McpSettingPan
                     aria-label={`${provider.name} - ${t("mcpSettings.showOnDashboard")}`}
                     data-testid={`mcp-visibility-toggle-${targetKey}`}
                     checked={isTargetVisible}
-                    disabled={saving || (providerId === "openrouter" && orProfiles.length === 0)}
+                    disabled={saving}
                     onChange={(e) => {
                       void handleSaveTarget(targetKey, { hidden: !e.target.checked });
                     }}
@@ -604,37 +574,6 @@ export default function McpSettingPanel({ config, refreshConfig }: McpSettingPan
                   }}
                   onClick={(e) => e.stopPropagation()}
                 >
-                  {/* OpenRouter Profile Selector */}
-                  {providerId === "openrouter" && (
-                    <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                      <span style={{ fontSize: 11, fontWeight: 600, color: "#1f2937", minWidth: 90 }}>
-                        {t("mcp.profileLabel")}:
-                      </span>
-                      <select
-                        style={{
-                          padding: "4px 8px",
-                          fontSize: 11,
-                          fontFamily: "var(--font-mono)",
-                          background: "#fff",
-                          color: "#1f2937",
-                          border: "1px solid #d0d7de",
-                          borderRadius: 4,
-                          outline: "none",
-                          minWidth: 220,
-                        }}
-                        value={selectedOrProfileId || orProfiles[0]?.id}
-                        onChange={(e) => setSelectedOrProfileId(e.target.value)}
-                        disabled={saving}
-                      >
-                        {orProfiles.map((prof) => (
-                          <option key={prof.id} value={prof.id}>
-                            {prof.display_name || prof.id}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  )}
-
                   {/* Model, Thinking Mode, and Reasoning Effort in a single row */}
                   <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
                     {/* Model Selector */}
@@ -687,11 +626,8 @@ export default function McpSettingPanel({ config, refreshConfig }: McpSettingPan
                         disabled={saving}
                       >
                         {availableModels.map((m) => {
-                          const prof = providerId === "openrouter"
-                            ? orProfiles.find((p) => p.id === (selectedOrProfileId || orProfiles[0]?.id))
-                            : undefined;
                           const isLegacySaved = providerId === "openrouter"
-                            ? !getOpenRouterModelsForProfile(prof).includes(m)
+                            ? !visibleOpenRouterModels.includes(m)
                             : !getProviderModels(providerId).includes(m);
                           const name = providerId === "openrouter"
                             ? getOpenRouterModelDisplayName(m)

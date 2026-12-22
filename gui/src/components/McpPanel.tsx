@@ -6,7 +6,7 @@ import { getMcpTargetKey } from "../types";
 import { getDeepSeekPricingStatus } from "../config/deepseekSchedule";
 import { MODEL_CAPABILITIES } from "../modelCapabilities";
 import { getModelDisplayName } from "../config/modelDisplayNames";
-import { getOpenRouterModelDisplayName } from "../config/builtinOpenRouter";
+import { getOpenRouterModelDisplayName, getVisibleOpenRouterModels } from "../config/builtinOpenRouter";
 
 interface McpPanelProps {
   config: GatewayConfig | null;
@@ -20,6 +20,7 @@ const MCP_PROVIDER_ORDER = [
   "minimax",
   "kimi",
   "kimi-code",
+  "anthropic",
   "openrouter",
 ];
 
@@ -85,26 +86,7 @@ export default function McpPanel({ config, refreshConfig }: McpPanelProps) {
   }, [refreshMcp]);
 
   const selectedProviderId = mcpConfig.provider ?? "deepseek";
-
-  // OpenRouter profiles (independent of Claude Gateway's `hidden` flag)
-  const allOrProfiles = useMemo(() => {
-    const orProvider = config?.providers?.["openrouter"];
-    return orProvider?.profiles ?? [];
-  }, [config]);
-
-  const mcpVisibleOrProfiles = useMemo(() => {
-    return allOrProfiles.filter(
-      (prof) => mcpConfig.targets?.[getMcpTargetKey("openrouter", prof.id)]?.hidden !== true,
-    );
-  }, [allOrProfiles, mcpConfig]);
-
-  const selectedProfileId =
-    selectedProviderId === "openrouter"
-      ? mcpConfig.profile_id ??
-        mcpVisibleOrProfiles[0]?.id ??
-        allOrProfiles[0]?.id ??
-        ""
-      : undefined;
+  const visibleOpenRouterModels = useMemo(() => getVisibleOpenRouterModels(), []);
 
   const handleSave = async (updated: McpConfig) => {
     setSaving(true);
@@ -134,13 +116,16 @@ export default function McpPanel({ config, refreshConfig }: McpPanelProps) {
 
     if (!model) {
       if (tile.providerId === "openrouter") {
-        const prof = allOrProfiles.find((p) => p.id === tile.profileId);
-        model = prof?.models?.["claude-opus-5"]?.upstream_model ?? "deepseek/deepseek-r1";
-        thinking_mode = prof?.models?.["claude-opus-5"]?.thinking_mode ?? "thinking";
-        reasoning_effort = prof?.models?.["claude-opus-5"]?.reasoning_effort;
+        const legacyProfileId = mcpConfig.profile_id || config?.active_openrouter_profile_id;
+        const legacySaved = legacyProfileId
+          ? mcpConfig.targets?.[getMcpTargetKey("openrouter", legacyProfileId)]
+          : undefined;
+        model = legacySaved?.model ?? visibleOpenRouterModels[0] ?? "openai/gpt-6.3-astra";
+        thinking_mode = legacySaved?.thinking_mode ?? "thinking";
+        reasoning_effort = legacySaved?.reasoning_effort;
       } else {
         const p = config?.providers?.[tile.providerId];
-        model = p?.models?.["claude-opus-5"]?.upstream_model ?? p?.default_model ?? (tile.providerId === "zai" ? "glm-5.3" : "deepseek-v4-pro");
+        model = p?.models?.["claude-opus-5"]?.upstream_model ?? p?.default_model ?? (tile.providerId === "zai" ? "glm-5.4" : "deepseek-v4.1-flash-1214");
         thinking_mode = p?.models?.["claude-opus-5"]?.thinking_mode ?? "thinking";
         reasoning_effort = p?.models?.["claude-opus-5"]?.reasoning_effort;
       }
@@ -179,7 +164,7 @@ export default function McpPanel({ config, refreshConfig }: McpPanelProps) {
     const list: McpTileItem[] = [];
 
     // Direct providers
-    const directProviderIds = ["deepseek", "mimo", "zai", "minimax", "kimi", "kimi-code"];
+    const directProviderIds = ["deepseek", "mimo", "zai", "minimax", "kimi", "kimi-code", "anthropic"];
     for (const pid of directProviderIds) {
       const p = config.providers[pid];
       const targetKey = getMcpTargetKey(pid);
@@ -224,53 +209,55 @@ export default function McpPanel({ config, refreshConfig }: McpPanelProps) {
       });
     }
 
-    // OpenRouter profiles (filtered solely by MCP's own per-target `hidden` flag)
+    // Single OpenRouter tile (independent of Gateway profiles, filtered by MCP's own `targets["openrouter"].hidden`)
     const orProvider = config.providers["openrouter"];
-    if (orProvider && mcpVisibleOrProfiles.length > 0) {
-      for (const prof of mcpVisibleOrProfiles) {
-        const isCurrentActive = selectedProviderId === "openrouter" && selectedProfileId === prof.id;
-        const targetKey = getMcpTargetKey("openrouter", prof.id);
-        const targetSaved = mcpConfig.targets?.[targetKey];
+    const orTargetKey = getMcpTargetKey("openrouter");
+    if (orProvider && mcpConfig.targets?.[orTargetKey]?.hidden !== true) {
+      const isCurrentActive = selectedProviderId === "openrouter";
+      const targetSaved = mcpConfig.targets?.[orTargetKey];
+      const legacyProfileId = mcpConfig.profile_id || config.active_openrouter_profile_id;
+      const legacySaved = legacyProfileId
+        ? mcpConfig.targets?.[getMcpTargetKey("openrouter", legacyProfileId)]
+        : undefined;
 
-        const model = isCurrentActive && mcpConfig.model
-          ? mcpConfig.model
-          : targetSaved?.model ?? prof.models?.["claude-opus-5"]?.upstream_model ?? "—";
+      const model = isCurrentActive && mcpConfig.model
+        ? mcpConfig.model
+        : targetSaved?.model ?? legacySaved?.model ?? visibleOpenRouterModels[0] ?? "—";
 
-        const caps = MODEL_CAPABILITIES[model];
-        const policy = caps?.thinkingModePolicy ?? "toggleable";
-        const supportsEffort = caps?.supportsReasoningEffort || !!caps?.forcedReasoningEffort;
+      const caps = MODEL_CAPABILITIES[model];
+      const policy = caps?.thinkingModePolicy ?? "toggleable";
+      const supportsEffort = caps?.supportsReasoningEffort || !!caps?.forcedReasoningEffort;
 
-        const thinkingMode = isCurrentActive && mcpConfig.thinking_mode
-          ? mcpConfig.thinking_mode
-          : targetSaved?.thinking_mode ?? prof.models?.["claude-opus-5"]?.thinking_mode ?? (policy === "thinking_only" ? "thinking_only" : "thinking");
+      const thinkingMode = isCurrentActive && mcpConfig.thinking_mode
+        ? mcpConfig.thinking_mode
+        : targetSaved?.thinking_mode ?? legacySaved?.thinking_mode ?? (policy === "thinking_only" ? "thinking_only" : "thinking");
 
-        const reasoningEffort = !supportsEffort || policy === "thinking_only"
-          ? ""
-          : isCurrentActive && mcpConfig.reasoning_effort
-            ? mcpConfig.reasoning_effort
-            : targetSaved?.reasoning_effort ?? prof.models?.["claude-opus-5"]?.reasoning_effort ?? "high";
+      const reasoningEffort = !supportsEffort || (policy === "thinking_only" && !caps?.reasoningEffortOptions?.length)
+        ? ""
+        : isCurrentActive && mcpConfig.reasoning_effort
+          ? mcpConfig.reasoning_effort
+          : targetSaved?.reasoning_effort ?? legacySaved?.reasoning_effort ?? "high";
 
-        const thinkingSummary =
-          thinkingMode === "thinking_only" || policy === "thinking_only"
-            ? `${t("mcp.thinkingLabel")}: ${t("apiKeyPanel.thinkingOnly")}`
-            : thinkingMode === "thinking"
-              ? (supportsEffort && reasoningEffort ? `${t("mcp.thinkingLabel")}: ${reasoningEffort}` : `${t("mcp.thinkingLabel")}: ${t("apiKeyPanel.thinkingModeOn")}`)
-              : t("popup.mode.disabled");
+      const thinkingSummary =
+        (thinkingMode === "thinking_only" || policy === "thinking_only") && (!supportsEffort || !reasoningEffort)
+          ? `${t("mcp.thinkingLabel")}: ${t("apiKeyPanel.thinkingOnly")}`
+          : thinkingMode === "thinking" || (policy === "thinking_only" && supportsEffort)
+            ? (supportsEffort && reasoningEffort ? `${t("mcp.thinkingLabel")}: ${reasoningEffort}` : `${t("mcp.thinkingLabel")}: ${t("apiKeyPanel.thinkingModeOn")}`)
+            : t("popup.mode.disabled");
 
-        list.push({
-          id: `openrouter:${prof.id}`,
-          providerId: "openrouter",
-          profileId: prof.id,
-          displayName: prof.display_name || `OpenRouter: ${prof.id}`,
-          modelSummary: getOpenRouterModelDisplayName(model),
-          thinkingSummary,
-          isActive: isCurrentActive,
-        });
-      }
+      list.push({
+        id: "openrouter",
+        providerId: "openrouter",
+        profileId: null,
+        displayName: orProvider.display_name || "OpenRouter",
+        modelSummary: getOpenRouterModelDisplayName(model),
+        thinkingSummary,
+        isActive: isCurrentActive,
+      });
     }
 
     return list;
-  }, [config, selectedProviderId, selectedProfileId, mcpConfig, mcpVisibleOrProfiles, t]);
+  }, [config, selectedProviderId, mcpConfig, visibleOpenRouterModels, t]);
 
   return (
     <div className="dashboard-page" style={{ overflowY: "auto" }}>

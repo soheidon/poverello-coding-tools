@@ -1184,11 +1184,16 @@ vi.mock("./config/builtinOpenRouter", () => {
     return models;
   }
 
+  function getVisibleOpenRouterModels(): string[] {
+    return Object.keys(BUILTIN_OPENROUTER_MODELS).filter((id) => !id.includes(":batch"));
+  }
+
   return {
     BUILTIN_OPENROUTER_MODELS,
     getOpenRouterModelDisplayName,
     getOpenRouterVendorModels,
     getOpenRouterProfileVendor,
     getOpenRouterModelsForProfile,
+    getVisibleOpenRouterModels,
   };
 });

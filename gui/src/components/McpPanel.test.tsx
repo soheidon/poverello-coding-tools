@@ -262,10 +262,10 @@ describe("McpPanel - DeepSeek PEAK/VALLEY Badge", () => {
     render(<McpPanel config={configWithOpenRouter} refreshConfig={vi.fn().mockResolvedValue(undefined)} />);
 
     await waitFor(() => {
-      expect(screen.getByText("OpenRouter: chatGPT")).toBeInTheDocument();
+      expect(screen.getByText("OpenRouter")).toBeInTheDocument();
     });
 
-    const tile = screen.getByText("OpenRouter: chatGPT").closest(".provider-tile") as HTMLElement;
+    const tile = screen.getByText("OpenRouter").closest(".provider-tile") as HTMLElement;
     expect(tile).not.toBeNull();
     expect(tile.textContent).toContain("GPT-6 Astra");
   });
@@ -284,40 +284,16 @@ describe("McpPanel - DeepSeek PEAK/VALLEY Badge", () => {
           ...dummyConfig.providers.minimax,
           hidden: true, // hidden in Gateway, visible in MCP
         },
+        anthropic: {
+          ...dummyConfig.providers.deepseek,
+          display_name: "Anthropic",
+          hidden: true, // hidden in Gateway, visible in MCP
+        },
         openrouter: {
           ...dummyConfig.providers.deepseek,
           display_name: "OpenRouter",
-          hidden: true, // hidden in Gateway
-          profiles: [
-            {
-              id: "hidden-in-gw",
-              display_name: "OR Hidden In GW",
-              hidden: true,
-              model_map: {},
-              visible_models: [],
-              models: {
-                "claude-opus-5": {
-                  upstream_model: "openai/gpt-6-luna",
-                  thinking_mode: "thinking",
-                  reasoning_effort: "high",
-                },
-              },
-            },
-            {
-              id: "hidden-in-mcp",
-              display_name: "OR Hidden In MCP",
-              hidden: false,
-              model_map: {},
-              visible_models: [],
-              models: {
-                "claude-opus-5": {
-                  upstream_model: "openai/gpt-6-luna",
-                  thinking_mode: "thinking",
-                  reasoning_effort: "high",
-                },
-              },
-            },
-          ],
+          hidden: true, // hidden in Gateway, visible in MCP as single tile
+          profiles: [],
         },
       },
     };
@@ -328,7 +304,8 @@ describe("McpPanel - DeepSeek PEAK/VALLEY Badge", () => {
           targets: {
             deepseek: { hidden: true },
             minimax: { hidden: false },
-            "openrouter:hidden-in-mcp": { hidden: true },
+            anthropic: { hidden: false },
+            openrouter: { hidden: false, model: "openai/gpt-6.3-astra" },
           },
         };
       }
@@ -342,8 +319,8 @@ describe("McpPanel - DeepSeek PEAK/VALLEY Badge", () => {
     await waitFor(() => {
       expect(screen.getByText("MiniMax")).toBeInTheDocument();
     });
-    expect(screen.getByText("OR Hidden In GW")).toBeInTheDocument();
+    expect(screen.getByText("Anthropic")).toBeInTheDocument();
+    expect(screen.getByText("OpenRouter")).toBeInTheDocument();
     expect(screen.queryByText("DeepSeek")).not.toBeInTheDocument();
-    expect(screen.queryByText("OR Hidden In MCP")).not.toBeInTheDocument();
   });
 });
