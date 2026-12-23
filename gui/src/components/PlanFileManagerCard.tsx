@@ -57,6 +57,7 @@ export interface PlanFileManagerCardProps {
   planReviewPolicy?: ReviewerPolicy | null;
   planReviewers?: string[] | null;
   embedded?: boolean;
+  hideLegacyRoleSelectors?: boolean;
   onActivePlanChanged?: (planRelativePath: string | null) => void;
   onActivePlanContextChanged?: (context: ActivePlanContext | null) => void;
   onRolesChanged?: (roles: {
@@ -175,6 +176,7 @@ export default function PlanFileManagerCard({
   planReviewPolicy,
   planReviewers,
   embedded = false,
+  hideLegacyRoleSelectors = false,
   onActivePlanChanged,
   onActivePlanContextChanged,
   onRolesChanged,
@@ -2016,6 +2018,7 @@ export default function PlanFileManagerCard({
       </div>
 
       {/* Role Assignment Section */}
+      {!hideLegacyRoleSelectors && (
       <div
         style={{
           borderTop: "1px solid var(--color-border, #e5e7eb)",
@@ -2236,6 +2239,7 @@ export default function PlanFileManagerCard({
           );
         })()}
       </div>
+      )}
     </div>
   );
 }

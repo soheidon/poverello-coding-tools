@@ -444,3 +444,19 @@ describe("Tencent Hy4 OpenRouter pricing", () => {
     });
   });
 });
+
+describe("Kimi K3.2 Flash pricing", () => {
+  it("defines PAYG USD pricing summing to $1.506 per 1M input/output/cache-read and excludes Kimi Code", () => {
+    const k32 = MODEL_PRICING["kimi-k3.2-flash"];
+    expect(k32).toBeDefined();
+    expect(k32.inputPerMillionUsd).toBe(0.30);
+    expect(k32.outputPerMillionUsd).toBe(1.20);
+    expect(k32.cachedInputPerMillionUsd).toBe(0.006);
+    expect(k32.verifiedAt).toBe("2026-12-23");
+    expect(k32.sourceUrl).toBe("https://platform.kimi.ai/docs/pricing/chat");
+    const total = k32.inputPerMillionUsd + k32.outputPerMillionUsd + (k32.cachedInputPerMillionUsd ?? 0);
+    expect(total).toBeCloseTo(1.506, 6);
+    expect(MODEL_PRICING["k3.2-flash"]).toBeUndefined();
+    expect(MODEL_PRICING["kimi-code:k3.2-flash"]).toBeUndefined();
+  });
+});

@@ -412,6 +412,14 @@ pub(crate) fn antigravity_permission_modes_path() -> PathBuf {
     user_data_dir().join("antigravity-permission-modes.json")
 }
 
+pub(crate) fn autocode_display_candidates_path() -> PathBuf {
+    user_data_dir().join(crate::autocode_stages::DISPLAY_CANDIDATES_FILE_NAME)
+}
+
+pub(crate) fn migration_journal_v029_path() -> PathBuf {
+    user_data_dir().join(crate::autocode_stages::MIGRATION_JOURNAL_FILE_NAME)
+}
+
 pub(crate) fn antigravity_config_dir() -> Result<PathBuf, String> {
     let user_profile = std::env::var("USERPROFILE")
         .or_else(|_| std::env::var("HOME"))

@@ -1,3 +1,26 @@
+## v0.29.0 — 2026-12-23
+
+### Per-Stage Autocode Routing & Execution Wiring
+- Adds a unified 4-column **Autocode Stage Routing** matrix (`AutocodeStageMatrix`) shared by **Antigravity Autocode** and **Codex Autocode** covering all 8 stages (`plan_create`, `plan_review`, `plan_revise`, `plan_rereview`, `implement`, `impl_review`, `impl_revise`, `impl_rereview`) with independent per-row executor, model, and reasoning effort settings.
+- Adds **OFF** as the leftmost executor button (hiding row controls while keeping alignment and restoring the prior valid assignment on re-enable) and an **Adaptive | Custom** header toggle (applying the recommended v0.29.0 preset while preserving custom routing).
+- Adds a **Current Session (`現在`)** executor option toggleable in Settings with inline/popover guidance explaining its tradeoff against per-stage CLI switching (`agy` / `codex exec`).
+- Replaces legacy duplicate role/reviewer controls in `PlanFileManagerCard`, `ExternalReviewCard`, and `CodexAutocodePanel` with the unified matrix.
+
+### Model Catalog & Display Candidates
+- Adds **Autocode Display Candidates** (`autocode-display-candidates.json`) under **Settings > Antigravity Skills & Rules** and **Settings > Codex Skills & Rules** (removed from `CLI Tools`), preserving in-use assignments with an `In use` badge when hidden.
+- Syncs Codex CLI reviewer models in `model_catalog.json` with the live `models_cache.json` `visibility: list` lineup (9 models, adding `ultra` reasoning effort where supported) and defaults display to `GPT-6.3 Astra`, `GPT-6.2 Sol`, `GPT-6.1 Terra`, and `GPT-6 Luna`.
+- Groups Antigravity CLI models (`agy models`) defaulting to `Neon`, `Carbon`, `Helium`, and `Hydrogen` as horizontal buttons, shortens DeepSeek buttons to `flash` / `pro0813`, and removes `Gemini CLI` from the UI candidate list.
+
+### Migration, Diagnostics & Workflow Dispatch
+- Adds `autocode_stages.rs` with a coordinated two-file v0.28.9 → v0.29.0 migration (`pov-reviewer-policy.json` v6 → v7 and `pov-review-settings.json` v5 → v6) using verified backups, staged writes, `migration-journal-v029.json`, automatic rollback on second-file failure, and startup crash recovery. Maps legacy `codex` without an explicit CLI model in `pov-review-settings.json` v5 to `codex_session`.
+- Adds `orchestrator/adapters/antigravity_cli.rs` (using `-p=<prompt>` and omitting `--disable-slash-commands` in `--mode plan`, recording `unverified` when `agy` JSON omits model/effort) and `dispatch_autocode_stage` with recursion guard (`POVERELLO_STAGE_EXECUTION_DEPTH`), `codex exec` banner verification, and redacted diagnostics logging.
+- Updates `pov-plan-only`, `pov-build-review`, and `pov-full-cycle` workflow skills to read `stage_routing.stages.<stage_id>` without altering Nerf, Gateway, Ollama, Pricing, or MCP compatibility names.
+
+### 3P Gateway — Kimi K3.2 Flash
+- Adds **Kimi K3.2 Flash** (`k3.2-flash`, `thinking_only`, efforts `low`/`high`/`max`, default `high`, 1M context) to **Kimi Code** (`kimi-code`).
+- Pre-defines **Kimi K3.2 Flash** (`kimi-k3.2-flash`, `thinking_only`, 5 efforts, default `max`, 1M context) and its official PAYG USD pricing (`$0.30` / `$1.20` / `$0.006` cache read; cache write noted separately) while keeping it excluded from active `kimi.modelIds` and rejecting pre-GA Messages API dispatch until official GA support.
+- Enforces HTTP 400 rejection before transforms when disabling thinking or passing invalid effort on `k3.2-flash`, while preserving unrelated `output_config` fields and message history thinking blocks.
+
 ## v0.28.9 — 2026-12-23
 
 ### Gateway Models & Pricing (2026-12-23)

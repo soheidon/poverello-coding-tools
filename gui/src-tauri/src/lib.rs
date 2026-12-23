@@ -17,6 +17,7 @@ use tokio::sync::oneshot;
 pub mod agent_opt;
 mod antigravity_global_rules;
 pub mod antigravity_permissions;
+pub mod autocode_stages;
 pub mod cli_tools;
 pub mod gateway_api_settings;
 use gateway_api_settings::*;
@@ -9080,6 +9081,370 @@ fn get_workflow_role_assignment(
 }
 
 #[tauri::command]
+fn get_autocode_display_candidates() -> Result<autocode_stages::AutocodeDisplayCandidates, String> {
+    autocode_stages::load_autocode_display_candidates_at(&paths::autocode_display_candidates_path())
+}
+
+#[tauri::command]
+fn save_autocode_display_candidates(
+    candidates: autocode_stages::AutocodeDisplayCandidates,
+) -> Result<autocode_stages::AutocodeDisplayCandidates, String> {
+    autocode_stages::save_autocode_display_candidates_at(
+        &paths::autocode_display_candidates_path(),
+        &candidates,
+    )?;
+    Ok(candidates)
+}
+
+fn read_stage_routing_from_file(
+    path: &Path,
+    surface: &str,
+) -> Result<autocode_stages::AutocodeSurfaceStageRouting, String> {
+    if !path.exists() {
+        return Ok(autocode_stages::AutocodeSurfaceStageRouting::default_for_surface(surface));
+    }
+    let bytes = std::fs::read(path)
+        .map_err(|e| format!("Failed to read stage routing from {}: {e}", path.display()))?;
+    let val: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("Invalid JSON in {}: {e}", path.display()))?;
+    if let Some(sr) = val.get("stage_routing") {
+        let parsed: autocode_stages::AutocodeSurfaceStageRouting =
+            serde_json::from_value(sr.clone())
+                .map_err(|e| format!("Invalid stage_routing in {}: {e}", path.display()))?;
+        return Ok(parsed);
+    }
+    Ok(autocode_stages::AutocodeSurfaceStageRouting::default_for_surface(surface))
+}
+
+fn write_stage_routing_to_file(
+    path: &Path,
+    schema_version: u32,
+    routing: &autocode_stages::AutocodeSurfaceStageRouting,
+) -> Result<(), String> {
+    routing.validate()?;
+    let mut val = if path.exists() {
+        let bytes = std::fs::read(path)
+            .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+        serde_json::from_slice::<serde_json::Value>(&bytes)
+            .map_err(|e| format!("Invalid JSON in {}: {e}", path.display()))?
+    } else {
+        serde_json::json!({ "schema_version": schema_version })
+    };
+    let obj = val
+        .as_object_mut()
+        .ok_or_else(|| "Settings root must be a JSON object".to_string())?;
+    obj.insert("schema_version".into(), serde_json::json!(schema_version));
+    obj.insert(
+        "stage_routing".into(),
+        serde_json::to_value(routing).map_err(|e| e.to_string())?,
+    );
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let serialized = serde_json::to_vec_pretty(&val).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension(format!("json.stage-tmp-{}", uuid::Uuid::new_v4()));
+    std::fs::write(&tmp, &serialized).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    if path.exists() {
+        let old = path.with_extension(format!("json.stage-old-{}", uuid::Uuid::new_v4()));
+        std::fs::rename(path, &old).map_err(|e| e.to_string())?;
+        if let Err(e) = std::fs::rename(&tmp, path) {
+            let _ = std::fs::rename(&old, path);
+            return Err(e.to_string());
+        }
+        let _ = std::fs::remove_file(old);
+        return Ok(());
+    }
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_autocode_stage_routing(
+    surface: String,
+) -> Result<autocode_stages::AutocodeSurfaceStageRouting, String> {
+    let policy_path = paths::antigravity_reviewer_policy_path()?;
+    let codex_home = codex_global_rules::resolve_codex_home()?;
+    let codex_path = codex_home.join(codex_review_settings::REVIEW_SETTINGS_FILE_NAME);
+    let journal_path = paths::migration_journal_v029_path();
+    let backup_root = codex_home.join(".poverello_backups");
+    autocode_stages::migrate_v028_to_v029_coordinated(
+        &policy_path,
+        &codex_path,
+        &journal_path,
+        &backup_root,
+    )?;
+    match surface.as_str() {
+        "antigravity" => read_stage_routing_from_file(&policy_path, "antigravity"),
+        "codex" => read_stage_routing_from_file(&codex_path, "codex"),
+        other => Err(format!("Unsupported Autocode surface: '{other}'")),
+    }
+}
+
+#[tauri::command]
+fn save_autocode_stage_routing(
+    surface: String,
+    routing: autocode_stages::AutocodeSurfaceStageRouting,
+) -> Result<autocode_stages::AutocodeSurfaceStageRouting, String> {
+    match surface.as_str() {
+        "antigravity" => {
+            let path = paths::antigravity_reviewer_policy_path()?;
+            write_stage_routing_to_file(
+                &path,
+                autocode_stages::REVIEWER_POLICY_V7_SCHEMA_VERSION,
+                &routing,
+            )?;
+            Ok(routing)
+        }
+        "codex" => {
+            let codex_home = codex_global_rules::resolve_codex_home()?;
+            let path = codex_home.join(codex_review_settings::REVIEW_SETTINGS_FILE_NAME);
+            write_stage_routing_to_file(
+                &path,
+                autocode_stages::CODEX_REVIEW_SETTINGS_V6_SCHEMA_VERSION,
+                &routing,
+            )?;
+            Ok(routing)
+        }
+        other => Err(format!("Unsupported Autocode surface: '{other}'")),
+    }
+}
+
+#[tauri::command]
+async fn dispatch_autocode_stage(
+    surface: String,
+    stage_id: autocode_stages::StageId,
+    run_id: String,
+    prompt: String,
+    working_dir: String,
+    target_plan_sha256: Option<String>,
+    target_diff_sha256: Option<String>,
+    timeout_secs: Option<u64>,
+) -> Result<Vec<autocode_stages::StageDispatchResult>, String> {
+    autocode_stages::check_stage_recursion_guard()?;
+    let routing = get_autocode_stage_routing(surface)?;
+    let plan = autocode_stages::resolve_stage_dispatch_plan(&routing, stage_id)?;
+    let diag_dir = reviewer_diagnostics::get_diagnostics_dir();
+
+    match plan {
+        autocode_stages::StageDispatchPlan::SkipOff { reason } => {
+            let record = autocode_stages::StageExecutionRecord {
+                run_id,
+                stage_id,
+                execution_path: autocode_stages::ExecutionPath::IdeCurrentSession,
+                requested_executor: autocode_stages::ExecutorId::AntigravitySession,
+                requested_model: None,
+                requested_effort: None,
+                passed_args_model: None,
+                passed_args_effort: None,
+                observed_model: None,
+                observed_effort: None,
+                observation_status: autocode_stages::ObservationStatus::Unverified,
+                outcome: autocode_stages::StageOutcome::Off,
+                adaptive_decision_reason: Some(reason),
+                target_plan_sha256,
+                target_diff_sha256,
+                error_reason: None,
+                duration_ms: 0,
+                timestamp: chrono::Utc::now().to_rfc3339(),
+            };
+            let _ = autocode_stages::record_stage_diagnostic_event(&diag_dir, &record);
+            Ok(vec![autocode_stages::StageDispatchResult {
+                record,
+                response_text: None,
+            }])
+        }
+        autocode_stages::StageDispatchPlan::Run { assignees, .. } => {
+            let mut results = Vec::new();
+            for cmd in assignees {
+                match cmd.executor_id {
+                    autocode_stages::ExecutorId::AntigravityCli => {
+                        let exe = cli_tools::resolve_antigravity_cli_exe_path()
+                            .ok_or_else(|| "Antigravity CLI (agy.exe) not found".to_string())?;
+                        let model_id = cmd
+                            .model_id
+                            .clone()
+                            .ok_or_else(|| "Antigravity CLI requires explicit model_id".to_string())?;
+                        let req = orchestrator::adapters::antigravity_cli::AntigravityCliStageRequest {
+                            run_id: run_id.clone(),
+                            stage_id,
+                            model_id,
+                            reasoning_effort: cmd.reasoning_effort.clone(),
+                            prompt: prompt.clone(),
+                            working_dir: working_dir.clone(),
+                            read_only_sandbox: cmd.read_only_sandbox,
+                            timeout_secs,
+                        };
+                        let (res, mut record) =
+                            orchestrator::adapters::antigravity_cli::run_antigravity_cli_stage(
+                                &exe.to_string_lossy(),
+                                &req,
+                                None,
+                            )
+                            .await;
+                        record.target_plan_sha256 = target_plan_sha256.clone();
+                        record.target_diff_sha256 = target_diff_sha256.clone();
+                        let _ = autocode_stages::record_stage_diagnostic_event(&diag_dir, &record);
+                        let text = res.ok().and_then(|r| r.response);
+                        results.push(autocode_stages::StageDispatchResult {
+                            record,
+                            response_text: text,
+                        });
+                    }
+                    autocode_stages::ExecutorId::CodexCli => {
+                        let model_id = cmd
+                            .model_id
+                            .clone()
+                            .ok_or_else(|| "Codex CLI requires explicit model_id".to_string())?;
+                        let args = autocode_stages::build_codex_stage_args(
+                            stage_id,
+                            &model_id,
+                            cmd.reasoning_effort.as_deref(),
+                        );
+                        let start = std::time::Instant::now();
+                        let runner = orchestrator::process_runner::ProcessRunner::new();
+                        let timeout = timeout_secs
+                            .map(std::time::Duration::from_secs)
+                            .unwrap_or(orchestrator::process_runner::CLI_AGENT_SAFETY_TIMEOUT);
+                        let run_res = runner
+                            .run_with_stdin(
+                                "codex",
+                                &args,
+                                Some(Path::new(&working_dir)),
+                                Some(prompt.as_bytes()),
+                                timeout,
+                                None,
+                            )
+                            .await;
+                        let duration_ms = start.elapsed().as_millis() as u64;
+                        let now = chrono::Utc::now().to_rfc3339();
+                        let (text, record) = match run_res {
+                            Ok(r) if !r.cancelled && !r.timed_out && r.exit_code == Some(0) => {
+                                let combined = format!("{}\n{}", r.stderr.text, r.stdout.text);
+                                let (obs_m, obs_e) =
+                                    orchestrator::adapters::antigravity_cli::parse_codex_exec_observed_banner(&combined);
+                                let obs_status = autocode_stages::classify_observation(
+                                    Some(&model_id),
+                                    cmd.reasoning_effort.as_deref(),
+                                    obs_m.as_deref(),
+                                    obs_e.as_deref(),
+                                );
+                                let (outcome, err) = if obs_status == autocode_stages::ObservationStatus::Mismatch {
+                                    (
+                                        autocode_stages::StageOutcome::Failed,
+                                        Some("Observed Codex model/effort mismatched requested configuration".to_string()),
+                                    )
+                                } else {
+                                    (autocode_stages::StageOutcome::Passed, None)
+                                };
+                                (
+                                    Some(r.stdout.text),
+                                    autocode_stages::StageExecutionRecord {
+                                        run_id: run_id.clone(),
+                                        stage_id,
+                                        execution_path: autocode_stages::ExecutionPath::CodexCliExec,
+                                        requested_executor: autocode_stages::ExecutorId::CodexCli,
+                                        requested_model: Some(model_id.clone()),
+                                        requested_effort: cmd.reasoning_effort.clone(),
+                                        passed_args_model: Some(model_id.clone()),
+                                        passed_args_effort: cmd.reasoning_effort.clone(),
+                                        observed_model: obs_m,
+                                        observed_effort: obs_e,
+                                        observation_status: obs_status,
+                                        outcome,
+                                        adaptive_decision_reason: None,
+                                        target_plan_sha256: target_plan_sha256.clone(),
+                                        target_diff_sha256: target_diff_sha256.clone(),
+                                        error_reason: err,
+                                        duration_ms,
+                                        timestamp: now,
+                                    },
+                                )
+                            }
+                            Ok(r) => (
+                                None,
+                                autocode_stages::StageExecutionRecord {
+                                    run_id: run_id.clone(),
+                                    stage_id,
+                                    execution_path: autocode_stages::ExecutionPath::CodexCliExec,
+                                    requested_executor: autocode_stages::ExecutorId::CodexCli,
+                                    requested_model: Some(model_id.clone()),
+                                    requested_effort: cmd.reasoning_effort.clone(),
+                                    passed_args_model: Some(model_id.clone()),
+                                    passed_args_effort: cmd.reasoning_effort.clone(),
+                                    observed_model: None,
+                                    observed_effort: None,
+                                    observation_status: autocode_stages::ObservationStatus::Unverified,
+                                    outcome: autocode_stages::StageOutcome::Failed,
+                                    adaptive_decision_reason: None,
+                                    target_plan_sha256: target_plan_sha256.clone(),
+                                    target_diff_sha256: target_diff_sha256.clone(),
+                                    error_reason: Some(format!("Codex CLI exited with code {:?}", r.exit_code)),
+                                    duration_ms,
+                                    timestamp: now,
+                                },
+                            ),
+                            Err(e) => (
+                                None,
+                                autocode_stages::StageExecutionRecord {
+                                    run_id: run_id.clone(),
+                                    stage_id,
+                                    execution_path: autocode_stages::ExecutionPath::CodexCliExec,
+                                    requested_executor: autocode_stages::ExecutorId::CodexCli,
+                                    requested_model: Some(model_id.clone()),
+                                    requested_effort: cmd.reasoning_effort.clone(),
+                                    passed_args_model: Some(model_id.clone()),
+                                    passed_args_effort: cmd.reasoning_effort.clone(),
+                                    observed_model: None,
+                                    observed_effort: None,
+                                    observation_status: autocode_stages::ObservationStatus::Unverified,
+                                    outcome: autocode_stages::StageOutcome::Failed,
+                                    adaptive_decision_reason: None,
+                                    target_plan_sha256: target_plan_sha256.clone(),
+                                    target_diff_sha256: target_diff_sha256.clone(),
+                                    error_reason: Some(e),
+                                    duration_ms,
+                                    timestamp: now,
+                                },
+                            ),
+                        };
+                        let _ = autocode_stages::record_stage_diagnostic_event(&diag_dir, &record);
+                        results.push(autocode_stages::StageDispatchResult {
+                            record,
+                            response_text: text,
+                        });
+                    }
+                    other => {
+                        return Err(format!(
+                            "Executor '{}' is not directly dispatchable via dispatch_autocode_stage",
+                            other.as_str()
+                        ));
+                    }
+                }
+            }
+            Ok(results)
+        }
+    }
+}
+
+#[tauri::command]
+async fn list_antigravity_cli_models() -> Result<Vec<autocode_stages::AgyModelEntry>, String> {
+    let exe = cli_tools::resolve_antigravity_cli_exe_path()
+        .ok_or_else(|| "Antigravity CLI (agy.exe) not found".to_string())?;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("models");
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    let output = cmd
+        .output()
+        .map_err(|e| format!("Failed to execute agy models: {e}"))?;
+    if !output.status.success() {
+        return Err(format!("agy models exited with code {:?}", output.status.code()));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    Ok(autocode_stages::parse_agy_models_output(&stdout))
+}
+
+#[tauri::command]
 fn set_workflow_role_assignment(
     surface: String,
     assignment: plan_manager::RoleAssignment,
@@ -12851,6 +13216,12 @@ pub fn run() {
             set_project_role_assignment,
             get_workflow_role_assignment,
             set_workflow_role_assignment,
+            get_autocode_display_candidates,
+            save_autocode_display_candidates,
+            get_autocode_stage_routing,
+            save_autocode_stage_routing,
+            dispatch_autocode_stage,
+            list_antigravity_cli_models,
             get_surface_plan_slots,
             set_active_plan_slot,
             get_active_plan,

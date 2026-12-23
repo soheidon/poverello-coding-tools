@@ -1,3 +1,4 @@
+pub mod antigravity_cli;
 pub mod codex_cli;
 pub mod direct_mcp;
 pub mod ollama;

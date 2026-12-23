@@ -441,8 +441,10 @@ pub fn is_thinking_only_model(model: &str) -> bool {
             | "MiniMax-M3.1-Flash"
             | "kimi-k3.1-pro"
             | "kimi-k3.1-pro-highspeed"
+            | "kimi-k3.2-flash"
             | "k3.1-pro"
             | "k3.1-pro-highspeed"
+            | "k3.2-flash"
             | "glm-5.4"
             | "glm-5.3"
             | "glm-5.3-flash"
@@ -460,6 +462,30 @@ pub fn normalize_kimi_code_reasoning_effort(effort: &str) -> Option<&'static str
         "medium" => Some("high"),
         "high" => Some("high"),
         "xhigh" => Some("max"),
+        "max" => Some("max"),
+        _ => None,
+    }
+}
+
+/// Normalizes reasoning effort input for Kimi Code `k3.2-flash` (3-level: low/high/max).
+/// Rejects `off`, `none`, `disabled`, empty strings, and unknown values.
+pub fn normalize_kimi_code_k32_flash_reasoning_effort(effort: &str) -> Option<&'static str> {
+    match effort.trim().to_ascii_lowercase().as_str() {
+        "low" | "minimum" | "light" => Some("low"),
+        "medium" | "high" => Some("high"),
+        "xhigh" | "max" | "ultra" => Some("max"),
+        _ => None,
+    }
+}
+
+/// Validates reasoning effort for PAYG Kimi `kimi-k3.2-flash` (5-level: low/medium/high/xhigh/max).
+/// Does NOT accept aliases (`minimum`, `light`, `ultra`) or disabling values (`off`, `none`, `disabled`).
+pub fn validate_kimi_payg_k32_flash_reasoning_effort(effort: &str) -> Option<&'static str> {
+    match effort.trim().to_ascii_lowercase().as_str() {
+        "low" => Some("low"),
+        "medium" => Some("medium"),
+        "high" => Some("high"),
+        "xhigh" => Some("xhigh"),
         "max" => Some("max"),
         _ => None,
     }
@@ -1317,6 +1343,45 @@ mod tests {
         assert_eq!(normalize_kimi_code_reasoning_effort("max"), Some("max"));
         assert_eq!(normalize_kimi_code_reasoning_effort("unknown"), None);
         assert_eq!(normalize_kimi_code_reasoning_effort("off"), None);
+    }
+
+    #[test]
+    fn k32_flash_code_and_payg_effort_tables() {
+        assert!(is_thinking_only_model("k3.2-flash"));
+        assert!(is_thinking_only_model("kimi-k3.2-flash"));
+
+        // Kimi Code (3-level)
+        assert_eq!(normalize_kimi_code_k32_flash_reasoning_effort("low"), Some("low"));
+        assert_eq!(normalize_kimi_code_k32_flash_reasoning_effort("minimum"), Some("low"));
+        assert_eq!(normalize_kimi_code_k32_flash_reasoning_effort("light"), Some("low"));
+        assert_eq!(normalize_kimi_code_k32_flash_reasoning_effort("medium"), Some("high"));
+        assert_eq!(normalize_kimi_code_k32_flash_reasoning_effort("high"), Some("high"));
+        assert_eq!(normalize_kimi_code_k32_flash_reasoning_effort("xhigh"), Some("max"));
+        assert_eq!(normalize_kimi_code_k32_flash_reasoning_effort("max"), Some("max"));
+        assert_eq!(normalize_kimi_code_k32_flash_reasoning_effort("ultra"), Some("max"));
+        for bad in ["off", "none", "disabled", "", "bogus"] {
+            assert_eq!(normalize_kimi_code_k32_flash_reasoning_effort(bad), None);
+        }
+
+        // PAYG Kimi (5-level)
+        for ok in ["low", "medium", "high", "xhigh", "max"] {
+            assert_eq!(validate_kimi_payg_k32_flash_reasoning_effort(ok), Some(ok));
+        }
+        for bad in ["minimum", "light", "ultra", "off", "none", "disabled", "", "bogus"] {
+            assert_eq!(validate_kimi_payg_k32_flash_reasoning_effort(bad), None);
+        }
+
+        // Static context window & catalog reasoning
+        let code_cw = try_resolve_static_context_window("kimi-code", "k3.2-flash").unwrap();
+        assert_eq!(code_cw.context_length, 1_048_576);
+        let payg_cw = try_resolve_static_context_window("kimi", "kimi-k3.2-flash").unwrap();
+        assert_eq!(payg_cw.context_length, 1_048_576);
+        let code_r = lookup_catalog_reasoning("k3.2-flash").unwrap();
+        assert_eq!(code_r.supported_efforts, vec!["low", "high", "max"]);
+        assert_eq!(code_r.default_effort, "high");
+        let payg_r = lookup_catalog_reasoning("kimi-k3.2-flash").unwrap();
+        assert_eq!(payg_r.supported_efforts, vec!["low", "medium", "high", "xhigh", "max"]);
+        assert_eq!(payg_r.default_effort, "max");
     }
 
     #[test]

@@ -6,6 +6,13 @@ Configuration files are stored under:
 - **Stable**: `%APPDATA%\Poverello\config.json`
 - **Development**: `%APPDATA%\Poverello Dev\config.json`
 
+### Autocode Per-Stage Routing (v0.29.0)
+- **Antigravity Autocode**: `%USERPROFILE%\.gemini\antigravity-ide\pov-reviewer-policy.json` (`schema_version: 7`, `stage_routing` object)
+- **Codex Autocode**: `CODEX_HOME\pov-review-settings.json` (`schema_version: 6`, `stage_routing` object)
+- **Display Candidates (shared)**: `%APPDATA%\Poverello\autocode-display-candidates.json` (or `Poverello Dev` in dev builds)
+- **Migration Recovery Journal**: `%APPDATA%\Poverello\migration-journal-v029.json` (removed automatically after both files commit and verify)
+- Legacy v0.28.9 files migrate via a coordinated two-file transaction with backups under `.poverello_backups/v0.29.0-migration/`.
+
 ---
 
 ## 1. Top-Level Structure

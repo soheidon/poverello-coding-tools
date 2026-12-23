@@ -97,7 +97,8 @@ use model_capabilities::{
     is_gemini_model, is_inclusionai_model, is_ling_free_model, is_ling_non_thinking_model,
     is_openai_model, is_openrouter_deepseek_model, is_poolside_reasoning_model,
     is_stepfun_model, is_tencent_hy4, is_tencent_model,
-    is_thinking_only_model, normalize_kimi_code_reasoning_effort, lookup_catalog_reasoning,
+    is_thinking_only_model, normalize_kimi_code_reasoning_effort,
+    normalize_kimi_code_k32_flash_reasoning_effort, lookup_catalog_reasoning,
 };
 
 // ---------------------------------------------------------------------------
@@ -1422,6 +1423,60 @@ fn apply_anthropic_direct_transforms(body: &mut serde_json::Value, entry: &Model
     }
 }
 
+fn validate_kimi_k32_flash_request(entry: &ModelRouteEntry, body: &Value) -> Result<(), String> {
+    if entry.upstream_model == "kimi-k3.2-flash" && entry.provider_id == "kimi" {
+        return Err(
+            "Model 'kimi-k3.2-flash' (provider 'kimi') is not yet generally available on Messages API."
+                .to_string(),
+        );
+    }
+    if entry.upstream_model == "k3.2-flash" {
+        if let Some(thinking) = body.get("thinking") {
+            if thinking == &json!(false)
+                || thinking.get("type").and_then(Value::as_str) == Some("disabled")
+            {
+                return Err(
+                    "Thinking cannot be disabled for model 'k3.2-flash'. Allowed reasoning_effort values: low, high, max (aliases: medium->high, xhigh->max, minimum/light->low, ultra->max)."
+                        .to_string(),
+                );
+            }
+        }
+        let chosen: Option<&Value> = if entry.reasoning_effort.is_some() {
+            None
+        } else if let Some(v) = body
+            .get("output_config")
+            .and_then(|oc| oc.get("effort"))
+            .filter(|v| !v.is_null())
+        {
+            Some(v)
+        } else if let Some(v) = body.get("reasoning_effort").filter(|v| !v.is_null()) {
+            Some(v)
+        } else {
+            None
+        };
+        if let Some(raw_str) = entry.reasoning_effort.as_deref() {
+            if normalize_kimi_code_k32_flash_reasoning_effort(raw_str).is_none() {
+                return Err(format!(
+                    "Invalid reasoning_effort '{raw_str}' for model 'k3.2-flash'. Allowed values: low, high, max."
+                ));
+            }
+        } else if let Some(val) = chosen {
+            let Some(s) = val.as_str() else {
+                return Err(
+                    "Invalid reasoning_effort type for model 'k3.2-flash' (expected string). Allowed values: low, high, max."
+                        .to_string(),
+                );
+            };
+            if normalize_kimi_code_k32_flash_reasoning_effort(s).is_none() {
+                return Err(format!(
+                    "Invalid reasoning_effort '{s}' for model 'k3.2-flash'. Allowed values: low, high, max."
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Apply thinking override + provider-specific reasoning effort injection.
 ///
 /// This is the production function called by `proxy_messages()`.
@@ -1436,6 +1491,26 @@ fn apply_route_request_transforms(body: &mut serde_json::Value, entry: &ModelRou
 
     if entry.provider_id == "deepseek" {
         apply_deepseek_reasoning_effort(body, entry.reasoning_effort.as_deref());
+    } else if entry.upstream_model == "k3.2-flash" {
+        let client_effort = body
+            .get("output_config")
+            .and_then(|oc| oc.get("effort"))
+            .and_then(Value::as_str)
+            .or_else(|| body.get("reasoning_effort").and_then(Value::as_str));
+        let raw_effort = entry
+            .reasoning_effort
+            .as_deref()
+            .or(client_effort)
+            .unwrap_or("high");
+        if let Some(norm_effort) = normalize_kimi_code_k32_flash_reasoning_effort(raw_effort) {
+            body["reasoning_effort"] = json!(norm_effort);
+        }
+        if let Some(oc) = body.get_mut("output_config").and_then(Value::as_object_mut) {
+            oc.remove("effort");
+        }
+        if let Some(obj) = body.as_object_mut() {
+            obj.remove("thinking");
+        }
     } else if entry.provider_id == "kimi-code"
         || matches!(entry.upstream_model.as_str(), "k3.1-pro" | "k3.1-pro-highspeed")
     {
@@ -3037,6 +3112,13 @@ async fn proxy_count_tokens(
         ));
     }
 
+    if let Err(reason) = validate_kimi_k32_flash_request(entry, &body) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": {"type": "invalid_request_error", "message": reason}})),
+        ));
+    }
+
     // The direct GLM provider never answers the token-count endpoint: the
     // request is refused here, before any client is built.
     if entry.provider_id == crate::ZAI_PROVIDER_ID {
@@ -3199,6 +3281,13 @@ async fn proxy_messages(
     }
 
     if let Err(reason) = validate_thinking_conflicts(entry, &body) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": {"type": "invalid_request_error", "message": reason}})),
+        ));
+    }
+
+    if let Err(reason) = validate_kimi_k32_flash_request(entry, &body) {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(json!({"error": {"type": "invalid_request_error", "message": reason}})),

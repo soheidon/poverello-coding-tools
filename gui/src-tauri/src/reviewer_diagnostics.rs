@@ -29,6 +29,22 @@ pub struct ReviewerDiagnosticEvent {
     pub error_category: Option<String>,
     pub external_dispatch_occurred: bool,
     pub duration_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adaptive_decision_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_plan_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_diff_sha256: Option<String>,
 }
 
 impl ReviewerDiagnosticEvent {
@@ -54,6 +70,14 @@ impl ReviewerDiagnosticEvent {
             error_category: None,
             external_dispatch_occurred: false,
             duration_ms: 0,
+            stage_id: None,
+            execution_path: None,
+            observed_model: None,
+            observed_effort: None,
+            observation_status: None,
+            adaptive_decision_reason: None,
+            target_plan_sha256: None,
+            target_diff_sha256: None,
         }
     }
 }

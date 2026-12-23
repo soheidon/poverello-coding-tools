@@ -892,3 +892,58 @@ export interface PovDirectRuleManagementStatus {
   canRepair: boolean;
   contentHash: string;
 }
+
+// ---- v0.29.0 Per-stage Autocode routing ----
+export type AutocodeStageId =
+  | "plan_create"
+  | "plan_review"
+  | "plan_revise"
+  | "plan_rereview"
+  | "implement"
+  | "impl_review"
+  | "impl_revise"
+  | "impl_rereview";
+
+export type AutocodeExecutorId =
+  | "antigravity_session"
+  | "antigravity_cli"
+  | "codex_session"
+  | "codex_cli"
+  | "deepseek_harness"
+  | "gemini_cli";
+
+export type AutocodeStageState = "enabled" | "off" | "unset";
+
+export interface StageAssigneeConfig {
+  executor_id: AutocodeExecutorId;
+  model_id?: string | null;
+  reasoning_effort?: string | null;
+}
+
+export interface StageRoutingConfig {
+  state: AutocodeStageState;
+  assignees: StageAssigneeConfig[];
+  adaptive?: boolean | null;
+  priority_reviewer?: string | null;
+  inherits_from?: AutocodeStageId | null;
+  last_valid_assignees?: StageAssigneeConfig[] | null;
+}
+
+export interface AutocodeSurfaceStageRouting {
+  schema_version: number;
+  stages: Record<AutocodeStageId, StageRoutingConfig>;
+}
+
+export interface AutocodeDisplayCandidates {
+  schema_version: number;
+  enabled_executors: AutocodeExecutorId[];
+  models_by_executor: Record<string, string[]>;
+}
+
+export interface AgyModelEntry {
+  id: string;
+  display_name: string;
+  short_name: string;
+  effort_suffix: string | null;
+  supports_effort: boolean;
+}

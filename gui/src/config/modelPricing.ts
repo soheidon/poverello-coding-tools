@@ -160,6 +160,15 @@ export const MODEL_PRICING: Record<string, ModelPricing> = {
   },
 
   // ── Kimi / Moonshot ──
+  // K3.2 Flash (pre-GA on PAYG Messages API); cache write: 5m $0.30 / 1h $0.60 per 1M tokens.
+  "kimi-k3.2-flash": {
+    inputPerMillionUsd: 0.30,
+    outputPerMillionUsd: 1.20,
+    cachedInputPerMillionUsd: 0.006,
+    pricingNoteKey: "modelPricing.notes.kimiOfficialUsd",
+    verifiedAt: "2026-12-23",
+    sourceUrl: "https://platform.kimi.ai/docs/pricing/chat",
+  },
   // K3.1 Pro / Highspeed use official USD list prices; cache writes are billed separately.
   "kimi-k3.1-pro": {
     inputPerMillionUsd: 2.00,

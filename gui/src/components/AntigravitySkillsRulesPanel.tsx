@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "../i18n";
 import PlanFolderLocationCard from "./PlanFolderLocationCard";
 import AgentOptCliSettingsCard from "./AgentOptCliSettingsCard";
+import AutocodeDisplayCandidatesCard from "../features/cli-tools/AutocodeDisplayCandidatesCard";
 import type {
   AntigravityCommandsInfo,
   AntigravityCommandItemInfo,
@@ -248,6 +249,8 @@ export default function AntigravitySkillsRulesPanel() {
     <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
       {/* ── CARD 0: Plan Folder Location ── */}
       <PlanFolderLocationCard surface="antigravity" />
+
+      <AutocodeDisplayCandidatesCard />
 
       <AgentOptCliSettingsCard />
 
