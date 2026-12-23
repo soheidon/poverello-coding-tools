@@ -31,8 +31,8 @@ export const translations: TranslationMap = {
   "settings.nav.claudeDesktop": "Claude Gateway",
   "settings.nav.antigravity": "Antigravity",
   "settings.nav.antigravityMcp": "Antigravity MCP",
-  "settings.nav.antigravitySkillsRules": "Antigravity Skills & Rules",
-  "settings.nav.codexSkillsRules": "Codex Skills & Rules",
+  "settings.nav.antigravitySkillsRules": "Antigravity Autocode",
+  "settings.nav.codexSkillsRules": "Codex Autocode",
   "settings.nav.orchestrator": "Orchestrator",
   "updater.title": "アプリの更新",
   "updater.description": "GitHub Releasesから署名済みPoverello更新を確認します。",
@@ -1774,5 +1774,7 @@ export const translations: TranslationMap = {
   'stageMatrix.displayCandidatesLink': '表示候補の設定',
   'stageMatrix.removeAssignee': '担当を削除',
   'displayCandidates.title': 'Autocode の表示候補',
+  'displayCandidates.title.antigravity': 'Antigravity Autocode の表示候補',
+  'displayCandidates.title.codex': 'Codex Autocode の表示候補',
   'displayCandidates.desc': 'Autocode 画面に表示する実行先とモデルを絞り込みます。使用中のモデルを非表示にしても既存割り当ては維持されます。',
   };

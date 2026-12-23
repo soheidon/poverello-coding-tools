@@ -28,8 +28,8 @@ export const translations = {
   "settings.nav.claudeDesktop": "Claude Gateway",
   "settings.nav.antigravity": "Antigravity",
   "settings.nav.antigravityMcp": "Antigravity MCP",
-  "settings.nav.antigravitySkillsRules": "Antigravity Skills & Rules",
-  "settings.nav.codexSkillsRules": "Codex Skills & Rules",
+  "settings.nav.antigravitySkillsRules": "Antigravity Autocode",
+  "settings.nav.codexSkillsRules": "Codex Autocode",
   "settings.nav.orchestrator": "Orchestrator",
   "updater.title": "Application Updates",
   "updater.description": "Check for signed Poverello updates from GitHub Releases.",
@@ -1772,6 +1772,8 @@ export const translations = {
   "stageMatrix.displayCandidatesLink": "Display candidates",
   "stageMatrix.removeAssignee": "Remove assignee",
   "displayCandidates.title": "Autocode Display Candidates",
+  "displayCandidates.title.antigravity": "Antigravity Autocode Display Candidates",
+  "displayCandidates.title.codex": "Codex Autocode Display Candidates",
   "displayCandidates.desc": "Filter which executors and models appear as selection candidates in Autocode. Hiding a model does not change existing assignments.",
 } as const;
 

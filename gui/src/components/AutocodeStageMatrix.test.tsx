@@ -51,6 +51,7 @@ function makeRouting(): AutocodeSurfaceStageRouting {
 
 const agyModels = [
   { id: "gemini-4-neon-high", display_name: "Gemini Neon (High)", short_name: "Neon", effort_suffix: "high", supports_effort: true },
+  { id: "gemini-4-neon-medium", display_name: "Gemini Neon (Medium)", short_name: "Neon", effort_suffix: "medium", supports_effort: true },
   { id: "gemini-helium-medium", display_name: "Gemini Helium (Medium)", short_name: "Helium", effort_suffix: "medium", supports_effort: true },
   { id: "gemini-pro-orchestrator-neon", display_name: "Orchestrator (Neon)", short_name: "Orchestrator (Neon)", effort_suffix: null, supports_effort: false },
 ];
@@ -159,13 +160,22 @@ describe("AutocodeStageMatrix", () => {
 
     fireEvent.click(screen.getByTestId("stage-mode-adaptive"));
     expect(screen.getByTestId("stage-mode-adaptive").getAttribute("aria-pressed")).toBe("true");
-    expect(screen.getByTestId("stage-effort-plan_create-0-high").getAttribute("aria-pressed")).toBe("true");
-    expect(screen.getByTestId("stage-effort-plan_review-0-high").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("stage-model-plan_create-0-gemini-4-neon-high").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("stage-effort-plan_create-0-medium").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("stage-model-plan_review-0-gpt-6-luna").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("stage-effort-plan_review-0-medium").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("stage-model-plan_revise-0-gemini-4-neon-high").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("stage-effort-plan_revise-0-medium").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("stage-exec-implement-0-antigravity_session").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("stage-model-impl_review-0-gpt-6-luna").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("stage-effort-impl_review-0-medium").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("stage-exec-impl_revise-0-antigravity_session").getAttribute("aria-pressed")).toBe("true");
     expect(screen.queryByTestId("stage-adaptive-plan_review")).toBeNull();
     expect(screen.getByTestId("stage-off-plan_rereview").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("stage-off-impl_rereview").getAttribute("aria-pressed")).toBe("true");
 
     // Manual edit switches back to Custom
-    fireEvent.click(screen.getByTestId("stage-effort-plan_review-0-medium"));
+    fireEvent.click(screen.getByTestId("stage-effort-plan_review-0-high"));
     expect(screen.getByTestId("stage-mode-custom").getAttribute("aria-pressed")).toBe("true");
   });
 
@@ -188,5 +198,31 @@ describe("AutocodeStageMatrix", () => {
       </LanguageProvider>,
     );
     expect(screen.getByTestId("stage-model-inuse-plan_review-0")).toBeTruthy();
+  });
+
+  it("uses codex_cli executors when Adaptive mode is clicked on codex surface", () => {
+    render(
+      <LanguageProvider>
+        <AutocodeStageMatrix
+          surface="codex"
+          initialRouting={makeRouting()}
+          initialCandidates={{
+            schema_version: 1,
+            enabled_executors: ["codex_session", "codex_cli", "antigravity_cli", "deepseek_harness"],
+            models_by_executor: {},
+          }}
+          initialAgyModels={agyModels}
+        />
+      </LanguageProvider>,
+    );
+
+    fireEvent.click(screen.getByTestId("stage-mode-adaptive"));
+
+    expect(
+      screen.getByTestId("stage-exec-plan_create-0-codex_cli").getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(
+      screen.getByTestId("stage-exec-implement-0-codex_cli").getAttribute("aria-pressed"),
+    ).toBe("true");
   });
 });

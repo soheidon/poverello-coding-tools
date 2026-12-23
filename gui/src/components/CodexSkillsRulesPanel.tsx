@@ -293,7 +293,7 @@ export default function CodexSkillsRulesPanel() {
       {/* ── CARD 0: Plan Folder Location ── */}
       <PlanFolderLocationCard surface="codex" />
 
-      <AutocodeDisplayCandidatesCard />
+      <AutocodeDisplayCandidatesCard surface="codex" />
 
       {/* ── CARD 1: Codex Workflow Skills ── */}
       <div className="settings-tile" data-testid="codex-skills-card">

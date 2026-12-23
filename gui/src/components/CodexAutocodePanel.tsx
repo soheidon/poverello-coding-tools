@@ -5,9 +5,15 @@ import type { CodexReviewSettings, ReviewMode } from "../types";
 import { getCodexReviewerModels, getDeepSeekReviewerModels } from "../modelCapabilities";
 import PlanFileManagerCard from "./PlanFileManagerCard";
 import AutocodeStageMatrix from "./AutocodeStageMatrix";
+import type {
+  ActivePlanContext,
+  CodexGlobalRulesStatus,
+  CodexSkillsStatus,
+} from "../types";
 
 export interface CodexAutocodePanelProps {
   onNavigateToCliTools?: () => void;
+  onOpenCodexSettings?: () => void;
 }
 
 function InfoButton({
@@ -80,7 +86,10 @@ function InfoButton({
   );
 }
 
-export default function CodexAutocodePanel({ onNavigateToCliTools: _unused }: CodexAutocodePanelProps = {}) {
+export default function CodexAutocodePanel({
+  onNavigateToCliTools,
+  onOpenCodexSettings,
+}: CodexAutocodePanelProps = {}) {
   const { t } = useTranslation();
 
   const [reviewSettings, setReviewSettings] = useState<CodexReviewSettings | null>(null);
@@ -88,6 +97,26 @@ export default function CodexAutocodePanel({ onNavigateToCliTools: _unused }: Co
   const [reviewSaving, setReviewSaving] = useState(false);
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [reviewSuccessMessage, setReviewSuccessMessage] = useState<string | null>(null);
+  const [activePlanContext, setActivePlanContext] = useState<ActivePlanContext | null>(null);
+  const [globalRulesStatus, setGlobalRulesStatus] = useState<CodexGlobalRulesStatus | null>(null);
+  const [skillsStatus, setSkillsStatus] = useState<CodexSkillsStatus | null>(null);
+
+  const fetchCodexCompanionStatus = useCallback(async () => {
+    const [rulesRes, skillsRes] = await Promise.all([
+      invoke<CodexGlobalRulesStatus>("get_codex_global_rules_status").catch(() => null),
+      invoke<CodexSkillsStatus>("get_codex_skills_status").catch(() => null),
+    ]);
+    if (rulesRes) {
+      setGlobalRulesStatus(rulesRes);
+    }
+    if (skillsRes) {
+      setSkillsStatus(skillsRes);
+    }
+  }, []);
+
+  useEffect(() => {
+    void fetchCodexCompanionStatus();
+  }, [fetchCodexCompanionStatus]);
 
   const isSavingRef = useRef(false);
   const pendingConfigRef = useRef<CodexReviewSettings | null>(null);
@@ -165,7 +194,7 @@ export default function CodexAutocodePanel({ onNavigateToCliTools: _unused }: Co
         const res = await invoke<CodexReviewSettings>("save_codex_review_settings", {
           settings: {
             ...toSave,
-            schema_version: 5,
+            schema_version: 6,
           },
         });
         if (!pendingConfigRef.current) {
@@ -336,6 +365,7 @@ export default function CodexAutocodePanel({ onNavigateToCliTools: _unused }: Co
           activePlanPath={reviewSettings?.active_plan_path}
           planReviewers={reviewSettings?.plan_reviewers}
           onActivePlanChanged={handleActivePlanChanged}
+          onActivePlanContextChanged={setActivePlanContext}
           onRolesChanged={handleRolesChanged}
         />
 
@@ -346,8 +376,145 @@ export default function CodexAutocodePanel({ onNavigateToCliTools: _unused }: Co
             marginTop: 12,
           }}
         >
+          {(reviewLoading || reviewSaving) && (
+            <div style={{ fontSize: 11, color: "#656d76", marginBottom: 6 }}>…</div>
+          )}
+
+          {reviewError && (
+            <div
+              role="alert"
+              data-testid="codex-review-error-banner"
+              style={{
+                margin: "0 0 10px 0",
+                padding: "8px 12px",
+                background: "#ffebe9",
+                border: "1px solid #ff8182",
+                borderRadius: 6,
+                fontSize: 12,
+                color: "#cf222e",
+              }}
+            >
+              {reviewError}
+            </div>
+          )}
+
+          {reviewSuccessMessage && (
+            <div
+              data-testid="codex-review-success-banner"
+              style={{
+                margin: "0 0 10px 0",
+                padding: "6px 10px",
+                background: "#dafbe1",
+                border: "1px solid #4ac26b",
+                borderRadius: 6,
+                fontSize: 12,
+                color: "#1a7f37",
+              }}
+            >
+              ✓ {reviewSuccessMessage}
+            </div>
+          )}
+
+          {reviewSettings?.unconfirmed_migration && (
+            <div
+              data-testid="codex-migration-banner"
+              style={{
+                margin: "0 0 10px 0",
+                padding: "8px 12px",
+                background: "#fff8c5",
+                border: "1px solid #d4a72c",
+                borderRadius: 6,
+                fontSize: 12,
+                color: "#6e4a00",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                flexWrap: "wrap",
+              }}
+            >
+              <span>⚠ {t("antigravity.priorityReviewerMigrationNotice")}</span>
+              <button
+                type="button"
+                className="btn"
+                data-testid="codex-confirm-migration-btn"
+                onClick={handleConfirmMigration}
+                style={{ fontSize: 11, padding: "2px 8px" }}
+              >
+                {t("antigravity.btnConfirm") || "Confirm"}
+              </button>
+            </div>
+          )}
+
           <AutocodeStageMatrix surface="codex" />
         </div>
+      </div>
+
+      {/* ── CARD: Codex Rules & Skills Status Summary ── */}
+      <div className="settings-tile" data-testid="codex-rules-skills-panel">
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: 8,
+            flexWrap: "wrap",
+            marginBottom: globalRulesStatus || skillsStatus ? 8 : 0,
+          }}
+        >
+          <div style={{ fontSize: 14, fontWeight: 700, color: "var(--text-primary)" }}>
+            {t("settings.nav.codexSkillsRules")}
+            {activePlanContext?.planPath ? (
+              <span style={{ marginLeft: 8, fontSize: 11, fontWeight: 400, color: "#656d76" }}>
+                ({activePlanContext.planPath})
+              </span>
+            ) : null}
+          </div>
+          {onOpenCodexSettings && (
+            <button
+              type="button"
+              className="btn"
+              data-testid="open-codex-settings-btn"
+              onClick={onOpenCodexSettings}
+              style={{ fontSize: 11, padding: "3px 10px" }}
+            >
+              {t("settings.nav.codexSkillsRules")}
+            </button>
+          )}
+        </div>
+
+        {(globalRulesStatus || skillsStatus) && (
+          <div
+            data-testid="codex-rules-skills-summary"
+            style={{
+              display: "flex",
+              gap: 12,
+              flexWrap: "wrap",
+              alignItems: "center",
+              padding: "6px 10px",
+              background: "#f6f8fa",
+              border: "1px solid #d0d7de",
+              borderRadius: 6,
+              fontSize: 12,
+              color: "#24292f",
+            }}
+          >
+            {globalRulesStatus && (
+              <span data-testid="codex-rules-status-summary">
+                AGENTS.md: <strong>{globalRulesStatus.state}</strong>
+              </span>
+            )}
+            {skillsStatus && (
+              <span data-testid="codex-skills-status-summary">
+                Skills:{" "}
+                <strong>
+                  {skillsStatus.skills.filter((s) => s.state === "Installed").length}/
+                  {skillsStatus.skills.length}
+                </strong>
+              </span>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

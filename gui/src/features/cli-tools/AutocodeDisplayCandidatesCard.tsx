@@ -22,7 +22,13 @@ const EXECUTOR_OPTIONS: { id: AutocodeExecutorId; label: string }[] = [
   { id: "deepseek_harness", label: "DeepSeek Harness" },
 ];
 
-export default function AutocodeDisplayCandidatesCard() {
+export interface AutocodeDisplayCandidatesCardProps {
+  surface?: "antigravity" | "codex";
+}
+
+export default function AutocodeDisplayCandidatesCard({
+  surface,
+}: AutocodeDisplayCandidatesCardProps = {}) {
   const { t } = useTranslation();
   const [candidates, setCandidates] = useState<AutocodeDisplayCandidates | null>(null);
   const [agyModels, setAgyModels] = useState<AgyModelEntry[]>([]);
@@ -106,6 +112,16 @@ export default function AutocodeDisplayCandidatesCard() {
     return Array.from(map.values());
   }, [agyModels]);
 
+  const visibleExecutors = useMemo(() => {
+    if (surface === "codex") {
+      return EXECUTOR_OPTIONS.filter((opt) => opt.id !== "antigravity_session");
+    }
+    if (surface === "antigravity") {
+      return EXECUTOR_OPTIONS.filter((opt) => opt.id !== "codex_session");
+    }
+    return EXECUTOR_OPTIONS;
+  }, [surface]);
+
   if (!candidates) return null;
 
   const modelGroups: {
@@ -145,8 +161,12 @@ export default function AutocodeDisplayCandidatesCard() {
   return (
     <div className="settings-tile" data-testid="autocode-display-candidates-card">
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
-        <h3 style={{ margin: 0, fontSize: 14, fontWeight: 700 }}>
-          {t("displayCandidates.title") || "Autocode Display Candidates"}
+        <h3 style={{ margin: 0, fontSize: 14, fontWeight: 700 }} data-testid="autocode-display-candidates-title">
+          {surface === "antigravity"
+            ? t("displayCandidates.title.antigravity") || "Antigravity Autocode Display Candidates"
+            : surface === "codex"
+              ? t("displayCandidates.title.codex") || "Codex Autocode Display Candidates"
+              : t("displayCandidates.title") || "Autocode Display Candidates"}
         </h3>
         <div style={{ fontSize: 12 }}>
           {saving && <span>…</span>}
@@ -164,10 +184,11 @@ export default function AutocodeDisplayCandidatesCard() {
       )}
 
       <div style={{ display: "flex", flexWrap: "wrap", gap: 10, marginBottom: 6 }}>
-        {EXECUTOR_OPTIONS.map((opt) => (
+        {visibleExecutors.map((opt) => (
           <label key={opt.id} style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12 }}>
             <input
               type="checkbox"
+              data-testid={`display-candidate-exec-${opt.id}`}
               checked={candidates.enabled_executors.includes(opt.id)}
               onChange={() => toggleExecutor(opt.id)}
             />

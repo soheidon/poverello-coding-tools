@@ -594,7 +594,7 @@ pub struct CodexReviewSettings {
 impl Default for CodexReviewSettings {
     fn default() -> Self {
         Self {
-            schema_version: 5,
+            schema_version: 6,
             review_mode: ReviewMode::CodexSelfOnly,
             reviewers: ReviewersSelection::default(),
             priority_reviewer: Some("codex".to_string()),
@@ -724,9 +724,9 @@ const ALLOWED_DEEPSEEK_MODELS: &[&str] = &["deepseek-flash", "deepseek-v4-pro"];
 const ALLOWED_DEEPSEEK_EFFORTS: &[&str] = &["low", "high", "max"];
 
 pub fn validate_codex_review_settings(settings: &mut CodexReviewSettings) -> Result<(), String> {
-    if settings.schema_version != 5 {
+    if settings.schema_version != 6 {
         return Err(format!(
-            "Unsupported schema_version {} (expected 5)",
+            "Unsupported schema_version {} (expected 6)",
             settings.schema_version
         ));
     }
@@ -942,7 +942,7 @@ pub fn can_launch_external_reviews(settings: &CodexReviewSettings) -> Result<(),
     if settings.unconfirmed_migration {
         return Err("External review cannot be launched: review configuration was migrated from an older version and has unconfirmed changes. Please review and save in GUI before dispatching.".to_string());
     }
-    if settings.schema_version != 5 {
+    if settings.schema_version != 6 {
         return Err(format!(
             "Unsupported review settings schema version {}",
             settings.schema_version
@@ -1078,7 +1078,7 @@ pub fn get_codex_review_settings_at(codex_home: &Path) -> Result<CodexReviewSett
             };
 
             CodexReviewSettings {
-                schema_version: 5,
+                schema_version: 6,
                 review_mode,
                 reviewers,
                 priority_reviewer: priority,
@@ -1159,7 +1159,7 @@ pub fn get_codex_review_settings_at(codex_home: &Path) -> Result<CodexReviewSett
             };
 
             CodexReviewSettings {
-                schema_version: 5,
+                schema_version: 6,
                 review_mode,
                 reviewers,
                 priority_reviewer: priority,
@@ -1235,7 +1235,7 @@ pub fn get_codex_review_settings_at(codex_home: &Path) -> Result<CodexReviewSett
             };
 
             CodexReviewSettings {
-                schema_version: 5,
+                schema_version: 6,
                 review_mode,
                 reviewers,
                 priority_reviewer: priority,
@@ -1270,7 +1270,7 @@ pub fn get_codex_review_settings_at(codex_home: &Path) -> Result<CodexReviewSett
                 )
             })?;
             CodexReviewSettings {
-                schema_version: 5,
+                schema_version: 6,
                 review_mode: v4.review_mode,
                 reviewers: v4.reviewers,
                 priority_reviewer: v4.priority_reviewer,
@@ -1287,15 +1287,20 @@ pub fn get_codex_review_settings_at(codex_home: &Path) -> Result<CodexReviewSett
                 plan_root_path: None,
             }
         }
-        5 => serde_json::from_str::<CodexReviewSettings>(&raw).map_err(|e| {
-            format!(
-                "Invalid schema_version 5 JSON in {}: {e}",
-                settings_path.display()
-            )
-        })?,
+        5 | 6 => {
+            let mut parsed = serde_json::from_str::<CodexReviewSettings>(&raw).map_err(|e| {
+                format!(
+                    "Invalid schema_version {} JSON in {}: {e}",
+                    probe.schema_version,
+                    settings_path.display()
+                )
+            })?;
+            parsed.schema_version = 6;
+            parsed
+        }
         other => {
             return Err(format!(
-                "Unsupported schema_version {} in {} (expected 1, 2, 3, 4, or 5)",
+                "Unsupported schema_version {} in {} (expected 1, 2, 3, 4, 5, or 6)",
                 other,
                 settings_path.display()
             ));
@@ -1364,7 +1369,7 @@ pub fn save_codex_review_settings_at(
         .lock()
         .map_err(|e| format!("Failed to acquire codex review settings lock: {e}"))?;
 
-    settings.schema_version = 5;
+    settings.schema_version = 6;
     settings.reviewers.codex = false;
     // Note: settings.unconfirmed_migration is preserved as passed by the caller
     // rather than being unconditionally cleared during normal auto-saves.
@@ -1445,6 +1450,7 @@ pub fn save_codex_review_settings_at(
                         "slots",
                         "active_plan_repo_path",
                         WORKFLOW_ROLE_ASSIGNMENTS_KEY,
+                        "stage_routing",
                     ] {
                         if let Some(val) = existing.get(key) {
                             output.insert(key.to_string(), val.clone());
@@ -1518,7 +1524,7 @@ mod tests {
     #[test]
     fn test_default_review_settings() {
         let def = CodexReviewSettings::default();
-        assert_eq!(def.schema_version, 5);
+        assert_eq!(def.schema_version, 6);
         assert_eq!(def.review_mode, ReviewMode::CodexSelfOnly);
         assert!(!def.reviewers.codex);
         assert!(!def.reviewers.gemini);
@@ -1540,7 +1546,7 @@ mod tests {
     fn test_validation_rules() {
         // 0 reviewers with codex_self_only -> priority is automatically Some("codex"), codex forced to false
         let mut s0 = CodexReviewSettings {
-            schema_version: 5,
+            schema_version: 6,
             review_mode: ReviewMode::CodexSelfOnly,
             reviewers: ReviewersSelection {
                 codex: true,
@@ -1568,7 +1574,7 @@ mod tests {
 
         // Codex as priority reviewer in external_only is rejected
         let mut s_codex_pri_ext = CodexReviewSettings {
-            schema_version: 5,
+            schema_version: 6,
             review_mode: ReviewMode::ExternalOnly,
             reviewers: ReviewersSelection {
                 codex: false,
@@ -1592,7 +1598,7 @@ mod tests {
 
         // Codex as priority reviewer in codex_plus_external is valid
         let mut s_codex_pri_plus = CodexReviewSettings {
-            schema_version: 5,
+            schema_version: 6,
             review_mode: ReviewMode::CodexPlusExternal,
             reviewers: ReviewersSelection {
                 codex: false,
@@ -1617,7 +1623,7 @@ mod tests {
 
         // external_only mode with 0 external reviewers is rejected
         let mut s_ext_zero = CodexReviewSettings {
-            schema_version: 5,
+            schema_version: 6,
             review_mode: ReviewMode::ExternalOnly,
             reviewers: ReviewersSelection::default(),
             priority_reviewer: None,
@@ -1637,7 +1643,7 @@ mod tests {
 
         // 1 reviewer (deepseek) with external_only -> priority automatically assigned to deepseek
         let mut s1 = CodexReviewSettings {
-            schema_version: 5,
+            schema_version: 6,
             review_mode: ReviewMode::ExternalOnly,
             reviewers: ReviewersSelection {
                 codex: false,
@@ -1662,7 +1668,7 @@ mod tests {
 
         // 2 reviewers with valid priority
         let mut s2 = CodexReviewSettings {
-            schema_version: 5,
+            schema_version: 6,
             review_mode: ReviewMode::CodexPlusExternal,
             reviewers: ReviewersSelection {
                 codex: false,
@@ -1687,7 +1693,7 @@ mod tests {
 
         // Deprecated Gemini model (gemini-2.0-flash) is rejected
         let mut s_dep_gem = CodexReviewSettings {
-            schema_version: 5,
+            schema_version: 6,
             review_mode: ReviewMode::ExternalOnly,
             reviewers: ReviewersSelection {
                 codex: false,
@@ -1714,7 +1720,7 @@ mod tests {
 
         // Valid Gemini model (gemini-2.5-pro) is accepted
         let mut s_ok_gem = CodexReviewSettings {
-            schema_version: 5,
+            schema_version: 6,
             review_mode: ReviewMode::ExternalOnly,
             reviewers: ReviewersSelection {
                 codex: false,
@@ -1756,7 +1762,7 @@ mod tests {
         std::fs::write(&path, raw).unwrap();
 
         let s = get_codex_review_settings_at(dir.path()).unwrap();
-        assert_eq!(s.schema_version, 5);
+        assert_eq!(s.schema_version, 6);
         assert_eq!(s.review_mode, ReviewMode::CodexPlusExternal);
         assert!(!s.reviewers.codex);
         assert!(s.reviewers.gemini);
@@ -1784,7 +1790,7 @@ mod tests {
         std::fs::write(&path, raw).unwrap();
 
         let s = get_codex_review_settings_at(dir.path()).unwrap();
-        assert_eq!(s.schema_version, 5);
+        assert_eq!(s.schema_version, 6);
         // Condition 2: Must NOT migrate implicitly to none; must default to codex_self_only with unconfirmed_migration = true
         assert_eq!(s.review_mode, ReviewMode::CodexSelfOnly);
         assert!(s.unconfirmed_migration);
@@ -1809,7 +1815,7 @@ mod tests {
         std::fs::write(&path, raw).unwrap();
 
         let s = get_codex_review_settings_at(dir.path()).unwrap();
-        assert_eq!(s.schema_version, 5);
+        assert_eq!(s.schema_version, 6);
         assert_eq!(s.review_mode, ReviewMode::CodexPlusExternal);
         assert_eq!(s.priority_reviewer.as_deref(), Some("deepseek"));
     }
@@ -1835,7 +1841,7 @@ mod tests {
         std::fs::write(&path, raw).unwrap();
 
         let s = get_codex_review_settings_at(dir.path()).unwrap();
-        assert_eq!(s.schema_version, 5);
+        assert_eq!(s.schema_version, 6);
         assert_eq!(s.review_mode, ReviewMode::CodexPlusExternal);
         assert_eq!(s.priority_reviewer.as_deref(), Some("deepseek"));
         assert_eq!(s.planner_role, None);
@@ -1865,7 +1871,7 @@ mod tests {
     fn test_save_preserves_unconfirmed_migration_until_explicitly_cleared_and_writes_v5() {
         let dir = tempdir().unwrap();
         let mut s = CodexReviewSettings {
-            schema_version: 5,
+            schema_version: 6,
             review_mode: ReviewMode::CodexSelfOnly,
             reviewers: ReviewersSelection::default(),
             priority_reviewer: None,
@@ -1884,10 +1890,10 @@ mod tests {
         // 1. Auto-save preserves unconfirmed_migration = true
         save_codex_review_settings_at(dir.path(), &mut s).unwrap();
         assert!(s.unconfirmed_migration);
-        assert_eq!(s.schema_version, 5);
+        assert_eq!(s.schema_version, 6);
 
         let read_back = get_codex_review_settings_at(dir.path()).unwrap();
-        assert_eq!(read_back.schema_version, 5);
+        assert_eq!(read_back.schema_version, 6);
         assert!(read_back.unconfirmed_migration);
         assert_eq!(read_back.review_mode, ReviewMode::CodexSelfOnly);
 
@@ -1904,7 +1910,7 @@ mod tests {
     fn test_can_launch_external_reviews_gate() {
         // codex_self_only -> cannot launch external review
         let s_self = CodexReviewSettings {
-            schema_version: 5,
+            schema_version: 6,
             review_mode: ReviewMode::CodexSelfOnly,
             reviewers: ReviewersSelection {
                 codex: false,
@@ -1928,7 +1934,7 @@ mod tests {
 
         // none -> cannot launch external review
         let s_none = CodexReviewSettings {
-            schema_version: 5,
+            schema_version: 6,
             review_mode: ReviewMode::None,
             reviewers: ReviewersSelection {
                 codex: false,
@@ -1952,7 +1958,7 @@ mod tests {
 
         // unconfirmed_migration -> cannot launch
         let s_unconf = CodexReviewSettings {
-            schema_version: 5,
+            schema_version: 6,
             review_mode: ReviewMode::ExternalOnly,
             reviewers: ReviewersSelection {
                 codex: false,
@@ -1976,7 +1982,7 @@ mod tests {
 
         // valid external_only with 1 active reviewer -> can launch
         let s_valid = CodexReviewSettings {
-            schema_version: 5,
+            schema_version: 6,
             review_mode: ReviewMode::ExternalOnly,
             reviewers: ReviewersSelection {
                 codex: false,
@@ -2000,7 +2006,7 @@ mod tests {
 
         // valid codex_plus_external with codex priority -> can launch
         let s_valid_plus_codex = CodexReviewSettings {
-            schema_version: 5,
+            schema_version: 6,
             review_mode: ReviewMode::CodexPlusExternal,
             reviewers: ReviewersSelection {
                 codex: false,
@@ -2024,7 +2030,7 @@ mod tests {
 
         // valid codex_plus_external with deepseek priority -> can launch
         let s_valid_plus_dsh = CodexReviewSettings {
-            schema_version: 5,
+            schema_version: 6,
             review_mode: ReviewMode::CodexPlusExternal,
             reviewers: ReviewersSelection {
                 codex: false,
@@ -2053,7 +2059,7 @@ mod tests {
 
         // 1. Save with Codex self-review as priority
         let mut s_codex = CodexReviewSettings {
-            schema_version: 5,
+            schema_version: 6,
             review_mode: ReviewMode::CodexPlusExternal,
             reviewers: ReviewersSelection {
                 codex: false,
@@ -2076,7 +2082,7 @@ mod tests {
         save_codex_review_settings_at(dir.path(), &mut s_codex).unwrap();
 
         let read1 = get_codex_review_settings_at(dir.path()).unwrap();
-        assert_eq!(read1.schema_version, 5);
+        assert_eq!(read1.schema_version, 6);
         assert_eq!(read1.review_mode, ReviewMode::CodexPlusExternal);
         assert_eq!(read1.priority_reviewer, Some("codex".to_string()));
         assert!(!read1.unconfirmed_migration);
@@ -2087,7 +2093,7 @@ mod tests {
         save_codex_review_settings_at(dir.path(), &mut s_dsh).unwrap();
 
         let read2 = get_codex_review_settings_at(dir.path()).unwrap();
-        assert_eq!(read2.schema_version, 5);
+        assert_eq!(read2.schema_version, 6);
         assert_eq!(read2.review_mode, ReviewMode::CodexPlusExternal);
         assert_eq!(read2.priority_reviewer, Some("deepseek".to_string()));
         assert!(!read2.unconfirmed_migration);
@@ -2096,7 +2102,7 @@ mod tests {
     #[test]
     fn test_deepseek_model_and_effort_validation() {
         let mut s = CodexReviewSettings {
-            schema_version: 5,
+            schema_version: 6,
             review_mode: ReviewMode::CodexPlusExternal,
             reviewers: ReviewersSelection {
                 codex: false,
@@ -2143,7 +2149,7 @@ mod tests {
         let dir = tempdir().unwrap();
 
         let mut s = CodexReviewSettings {
-            schema_version: 5,
+            schema_version: 6,
             review_mode: ReviewMode::CodexPlusExternal,
             reviewers: ReviewersSelection {
                 codex: false,
@@ -2273,6 +2279,52 @@ mod tests {
         assert_eq!(saved_val["active_plan_repo_path"], "C:\\temp\\ASR-Composer");
         assert_eq!(saved_val["slots"].as_array().unwrap().len(), 2);
         assert_eq!(saved_val["slots"][1]["slot_id"], "secondary");
+    }
+
+    #[test]
+    fn test_v6_load_and_save_preserves_stage_routing_and_roles() {
+        let dir = tempdir().unwrap();
+        let settings_path = dir.path().join(REVIEW_SETTINGS_FILE_NAME);
+        let raw = serde_json::json!({
+            "schema_version": 6,
+            "review_mode": "codex_self_only",
+            "reviewers": { "codex": false, "gemini": false, "deepseek": false },
+            "priority_reviewer": "codex",
+            "gemini_cli_enabled": false,
+            "build_reviewers": ["codex"],
+            "unconfirmed_migration": false,
+            "workflow_role_assignments": {
+                "schema_version": 1,
+                "codex": { "planner_id": "codex_session", "reviser_id": "codex_session" }
+            },
+            "stage_routing": {
+                "schema_version": 1,
+                "stages": {
+                    "plan_create": {
+                        "state": "enabled",
+                        "assignees": [{ "executor_id": "codex_cli", "model_id": "gpt-6.3-astra", "reasoning_effort": "high" }]
+                    }
+                }
+            }
+        });
+        std::fs::write(&settings_path, serde_json::to_string_pretty(&raw).unwrap()).unwrap();
+
+        let mut loaded = get_codex_review_settings_at(dir.path()).unwrap();
+        assert_eq!(loaded.schema_version, 6);
+        loaded.active_plan_path = Some(".plan/v0.29.1.md".to_string());
+        save_codex_review_settings_at(dir.path(), &mut loaded).unwrap();
+
+        let saved_val: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&settings_path).unwrap()).unwrap();
+        assert_eq!(saved_val["schema_version"], 6);
+        assert_eq!(
+            saved_val["stage_routing"]["stages"]["plan_create"]["assignees"][0]["model_id"],
+            "gpt-6.3-astra"
+        );
+        assert_eq!(
+            saved_val["workflow_role_assignments"]["codex"]["planner_id"],
+            "codex_session"
+        );
     }
 
     fn write_test_registry(path: &Path, projects: &[(&Path, &str, &str)]) {

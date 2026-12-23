@@ -406,6 +406,10 @@ function AppContent() {
             setMainTab("settings");
             setSettingsTab("cliTools");
           }}
+          onOpenCodexSettings={() => {
+            setMainTab("settings");
+            setSettingsTab("codexSkillsRules");
+          }}
         />
       ) : (
         <OrchestratorPanel />

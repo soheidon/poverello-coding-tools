@@ -250,7 +250,7 @@ export default function AntigravitySkillsRulesPanel() {
       {/* ── CARD 0: Plan Folder Location ── */}
       <PlanFolderLocationCard surface="antigravity" />
 
-      <AutocodeDisplayCandidatesCard />
+      <AutocodeDisplayCandidatesCard surface="antigravity" />
 
       <AgentOptCliSettingsCard />
 

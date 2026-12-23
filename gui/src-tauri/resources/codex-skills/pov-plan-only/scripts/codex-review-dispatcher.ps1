@@ -170,9 +170,9 @@ if (-not [string]::IsNullOrWhiteSpace($resolvedSettingsPath)) {
         exit 1
     }
 
-    if (-not $settingsJson.schema_version -or $settingsJson.schema_version -ne 4) {
+    if (-not $settingsJson.schema_version -or $settingsJson.schema_version -notin @(4, 5, 6)) {
         $errObj = @{
-            error = "Unsupported review settings schema version $($settingsJson.schema_version) (expected 4). Please update settings in GUI before dispatching."
+            error = "Unsupported review settings schema version $($settingsJson.schema_version) (expected 4, 5, or 6). Please update settings in GUI before dispatching."
             results = @()
         }
         $errObj | ConvertTo-Json -Compress

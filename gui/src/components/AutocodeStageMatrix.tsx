@@ -386,62 +386,115 @@ export default function AutocodeStageMatrix({
       lastCustomRoutingRef.current = routing;
     }
     const neonModel = agyGroupedModels.find((m) => m.shortName === "Neon");
-    const heliumModel = agyGroupedModels.find((m) => m.shortName === "Helium");
     const neonId = neonModel?.id ?? "gemini-4-neon-high";
-    const heliumId = heliumModel?.id ?? "gemini-helium-medium";
+    const codexAstra = codexCatalog.find((m) => m.id === "gpt-6.3-astra")?.id ?? "gpt-6.3-astra";
+    const codexSol = codexCatalog.find((m) => m.id === "gpt-6.2-sol")?.id ?? "gpt-6.2-sol";
     const codexLuna = codexCatalog.find((m) => m.id === "gpt-6-luna")?.id ?? "gpt-6-luna";
 
-    const preset: AutocodeSurfaceStageRouting = {
-      schema_version: routing.schema_version,
-      stages: {
-        plan_create: {
-          state: "enabled",
-          assignees: [{ executor_id: "antigravity_cli", model_id: neonId, reasoning_effort: "high" }],
-          adaptive: null,
-        },
-        plan_review: {
-          state: "enabled",
-          assignees: [{ executor_id: "codex_cli", model_id: codexLuna, reasoning_effort: "high" }],
-          adaptive: true,
-        },
-        plan_revise: {
-          state: "enabled",
-          assignees: [{ executor_id: "antigravity_cli", model_id: neonId, reasoning_effort: "medium" }],
-          adaptive: null,
-        },
-        plan_rereview: {
-          state: "off",
-          assignees: [],
-          adaptive: false,
-          last_valid_assignees: routing.stages.plan_rereview?.assignees?.length
-            ? routing.stages.plan_rereview.assignees
-            : routing.stages.plan_rereview?.last_valid_assignees ?? null,
-        },
-        implement: {
-          state: "enabled",
-          assignees: [{ executor_id: "antigravity_cli", model_id: heliumId, reasoning_effort: "medium" }],
-          adaptive: null,
-        },
-        impl_review: {
-          state: "enabled",
-          assignees: [{ executor_id: "codex_cli", model_id: codexLuna, reasoning_effort: "high" }],
-          adaptive: true,
-        },
-        impl_revise: {
-          state: "enabled",
-          assignees: [{ executor_id: "antigravity_cli", model_id: heliumId, reasoning_effort: "medium" }],
-          adaptive: null,
-        },
-        impl_rereview: {
-          state: "off",
-          assignees: [],
-          adaptive: false,
-          last_valid_assignees: routing.stages.impl_rereview?.assignees?.length
-            ? routing.stages.impl_rereview.assignees
-            : routing.stages.impl_rereview?.last_valid_assignees ?? null,
-        },
-      },
-    };
+    const preset: AutocodeSurfaceStageRouting =
+      surface === "codex"
+        ? {
+            schema_version: routing.schema_version,
+            stages: {
+              plan_create: {
+                state: "enabled",
+                assignees: [{ executor_id: "codex_cli", model_id: codexAstra, reasoning_effort: "high" }],
+                adaptive: null,
+              },
+              plan_review: {
+                state: "enabled",
+                assignees: [{ executor_id: "codex_cli", model_id: codexLuna, reasoning_effort: "high" }],
+                adaptive: true,
+              },
+              plan_revise: {
+                state: "enabled",
+                assignees: [{ executor_id: "codex_cli", model_id: codexSol, reasoning_effort: "medium" }],
+                adaptive: null,
+              },
+              plan_rereview: {
+                state: "off",
+                assignees: [],
+                adaptive: false,
+                last_valid_assignees: routing.stages.plan_rereview?.assignees?.length
+                  ? routing.stages.plan_rereview.assignees
+                  : routing.stages.plan_rereview?.last_valid_assignees ?? null,
+              },
+              implement: {
+                state: "enabled",
+                assignees: [{ executor_id: "codex_cli", model_id: codexSol, reasoning_effort: "medium" }],
+                adaptive: null,
+              },
+              impl_review: {
+                state: "enabled",
+                assignees: [{ executor_id: "codex_cli", model_id: codexLuna, reasoning_effort: "high" }],
+                adaptive: true,
+              },
+              impl_revise: {
+                state: "enabled",
+                assignees: [{ executor_id: "codex_cli", model_id: codexSol, reasoning_effort: "medium" }],
+                adaptive: null,
+              },
+              impl_rereview: {
+                state: "off",
+                assignees: [],
+                adaptive: false,
+                last_valid_assignees: routing.stages.impl_rereview?.assignees?.length
+                  ? routing.stages.impl_rereview.assignees
+                  : routing.stages.impl_rereview?.last_valid_assignees ?? null,
+              },
+            },
+          }
+        : {
+            schema_version: routing.schema_version,
+            stages: {
+              plan_create: {
+                state: "enabled",
+                assignees: [{ executor_id: "antigravity_cli", model_id: neonId, reasoning_effort: "medium" }],
+                adaptive: null,
+              },
+              plan_review: {
+                state: "enabled",
+                assignees: [{ executor_id: "codex_cli", model_id: codexLuna, reasoning_effort: "medium" }],
+                adaptive: true,
+              },
+              plan_revise: {
+                state: "enabled",
+                assignees: [{ executor_id: "antigravity_cli", model_id: neonId, reasoning_effort: "medium" }],
+                adaptive: null,
+              },
+              plan_rereview: {
+                state: "off",
+                assignees: [],
+                adaptive: false,
+                last_valid_assignees: routing.stages.plan_rereview?.assignees?.length
+                  ? routing.stages.plan_rereview.assignees
+                  : routing.stages.plan_rereview?.last_valid_assignees ?? null,
+              },
+              implement: {
+                state: "enabled",
+                assignees: [{ executor_id: "antigravity_session" }],
+                adaptive: null,
+              },
+              impl_review: {
+                state: "enabled",
+                assignees: [{ executor_id: "codex_cli", model_id: codexLuna, reasoning_effort: "medium" }],
+                adaptive: true,
+              },
+              impl_revise: {
+                state: "enabled",
+                assignees: [{ executor_id: "antigravity_session" }],
+                adaptive: null,
+              },
+              impl_rereview: {
+                state: "off",
+                assignees: [],
+                adaptive: false,
+                last_valid_assignees: routing.stages.impl_rereview?.assignees?.length
+                  ? routing.stages.impl_rereview.assignees
+                  : routing.stages.impl_rereview?.last_valid_assignees ?? null,
+              },
+            },
+          };
     setRoutingMode("adaptive");
     void persistRouting(preset);
   };

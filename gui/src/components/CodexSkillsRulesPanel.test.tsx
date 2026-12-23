@@ -518,4 +518,39 @@ description: Skill description
     expect(mockInvoke).not.toHaveBeenCalledWith("get_cli_tools_status");
     expect(mockInvoke).not.toHaveBeenCalledWith("save_codex_review_settings", expect.anything());
   });
+
+  it("hides Antigravity (current session) from Autocode display candidates on Codex settings", async () => {
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      switch (cmd) {
+        case "get_codex_skills_status":
+          return { skills_dir: "C:\\test\\skills", skills: [], legacy_quarantines: [], quarantine_scan_error: null, resolution_error: null };
+        case "get_codex_global_rules_status":
+          return { codex_home: "C:\\test", agents_md_path: "C:\\test\\AGENTS.md", state: "Installed", is_shadowed: false, shadowed_by: null, detail_message: null, resolution_error: null };
+        case "get_autocode_display_candidates":
+          return {
+            schema_version: 1,
+            enabled_executors: ["antigravity_session", "antigravity_cli", "codex_session", "codex_cli", "deepseek_harness"],
+            models_by_executor: {},
+          };
+        case "list_antigravity_cli_models":
+          return [];
+        default:
+          return null;
+      }
+    });
+
+    render(<CodexSkillsRulesPanel />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("autocode-display-candidates-card")).toBeInTheDocument();
+    });
+    expect(screen.getByTestId("autocode-display-candidates-title").textContent).toBe(
+      "displayCandidates.title.codex",
+    );
+    expect(screen.queryByTestId("display-candidate-exec-antigravity_session")).toBeNull();
+    expect(screen.getByTestId("display-candidate-exec-codex_session")).toBeInTheDocument();
+    expect(screen.getByTestId("display-candidate-exec-antigravity_cli")).toBeInTheDocument();
+    expect(screen.getByTestId("display-candidate-exec-codex_cli")).toBeInTheDocument();
+    expect(screen.getByTestId("display-candidate-exec-deepseek_harness")).toBeInTheDocument();
+  });
 });

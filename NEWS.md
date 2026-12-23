@@ -1,3 +1,17 @@
+## v0.29.1 — 2026-12-23
+
+### Codex Autocode Schema v6 & Parity Fixes
+- Updates `codex_review_settings.rs` to load, validate, and save `pov-review-settings.json` `schema_version: 6` (migrating v1–v5 to v6) and preserve `stage_routing` alongside `slots`, `active_plan_repo_path`, and `workflow_role_assignments`.
+- Updates all three `codex-review-dispatcher.ps1` copies (`pov-build-review`, `pov-full-cycle`, `pov-plan-only`) to accept `schema_version` 4, 5, and 6 and reject unsupported versions.
+- Fixes `CodexAutocodePanel` to save `schema_version: 6`, display `reviewError`, `reviewSuccessMessage`, and `unconfirmed_migration` banners, wire `onActivePlanContextChanged`, and add a Codex Rules & Skills status summary (`AGENTS.md` state and Skills `Installed/Total` count) with a link to Settings without attaching AgentOpt.
+- Updates `AutocodeStageMatrix` Adaptive preset to use `codex_cli` models on the Codex surface and match the `Neon` / `6 Luna` Medium + `antigravity_session` layout on the Antigravity surface.
+- Removes the `表示候補の設定` (`onOpenDisplayCandidates`) link from `CodexAutocodePanel`.
+
+### Settings Navigation & Display Candidates
+- Adds a `surface` prop to `AutocodeDisplayCandidatesCard` so `Antigravity (現在のセッション)` is hidden on the Codex settings tab and `Codex (現在のセッション)` is hidden on the Antigravity settings tab.
+- Splits the display candidates card heading by surface (`Antigravity Autocode の表示候補` / `Codex Autocode の表示候補`, with matching English titles).
+- Renames the Settings sidebar labels `Antigravity Skills & Rules` → `Antigravity Autocode` and `Codex Skills & Rules` → `Codex Autocode` across all 8 languages.
+
 ## v0.29.0 — 2026-12-23
 
 ### Per-Stage Autocode Routing & Execution Wiring
