@@ -76,10 +76,22 @@ def registry_path() -> str:
     override = os.environ.get("POVERELLO_REGISTRY_PATH")
     if override:
         return override
-    appdata = os.environ.get("APPDATA", "")
-    if not appdata:
-        fail("REGISTRY_UNAVAILABLE", "APPDATA is not set; cannot locate Stable project-registry.json")
-    return os.path.join(appdata, "Poverello", "project-registry.json")
+    if os.name == "nt":
+        appdata = os.environ.get("APPDATA", "")
+        if not appdata:
+            fail("REGISTRY_UNAVAILABLE", "APPDATA is not set; cannot locate Stable project-registry.json")
+        return os.path.join(appdata, "Poverello", "project-registry.json")
+    home = os.environ.get("HOME", "")
+    if sys.platform == "darwin":
+        if not home:
+            fail("REGISTRY_UNAVAILABLE", "HOME is not set; cannot locate macOS project-registry.json")
+        return os.path.join(home, "Library", "Application Support", "Poverello", "project-registry.json")
+    xdg = os.environ.get("XDG_CONFIG_HOME", "")
+    if xdg:
+        return os.path.join(xdg, "Poverello", "project-registry.json")
+    if not home:
+        fail("REGISTRY_UNAVAILABLE", "XDG_CONFIG_HOME and HOME are not set; cannot locate project-registry.json")
+    return os.path.join(home, ".config", "Poverello", "project-registry.json")
 
 
 def load_registry() -> dict:

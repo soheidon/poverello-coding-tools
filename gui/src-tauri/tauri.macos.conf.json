@@ -1,0 +1,31 @@
+{
+  "bundle": {
+    "createUpdaterArtifacts": false,
+    "targets": ["app", "dmg"],
+    "resources": {
+      "resources/config.json": "resources/config.json",
+      "../node_modules/koffi/": null,
+      "../node_modules/@koromix/koffi-win32-x64/": null
+    },
+    "macOS": {
+      "minimumSystemVersion": "14.0"
+    }
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Poverello",
+        "width": 1150,
+        "height": 760,
+        "minWidth": 1030,
+        "minHeight": 700,
+        "resizable": true,
+        "decorations": true,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": { "x": 14, "y": 18 },
+        "shadow": true
+      }
+    ]
+  }
+}

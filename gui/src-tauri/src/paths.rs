@@ -364,12 +364,33 @@ fn publish_no_replace(staging: &Path, destination: &Path) -> Result<(), String> 
     }
 }
 
-/// Resolves APPDATA (or USERPROFILE) at runtime.
+/// Resolves platform user data base directory at runtime.
+/// - Windows: `APPDATA` (fallback `USERPROFILE`)
+/// - macOS: `HOME/Library/Application Support`
+/// - Other Unix: `XDG_CONFIG_HOME` (non-empty, fallback `HOME/.config`)
 pub(crate) fn user_data_dir() -> PathBuf {
-    let appdata = std::env::var("APPDATA")
+    #[cfg(windows)]
+    let base = std::env::var("APPDATA")
         .or_else(|_| std::env::var("USERPROFILE"))
         .unwrap_or_else(|_| ".".to_string());
-    user_data_dir_for(Path::new(&appdata), app_channel())
+    #[cfg(target_os = "macos")]
+    let base = std::env::var("HOME")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .map(|h| PathBuf::from(h).join("Library").join("Application Support").to_string_lossy().into_owned())
+        .unwrap_or_else(|| ".".to_string());
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let base = std::env::var("XDG_CONFIG_HOME")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .or_else(|| {
+            std::env::var("HOME")
+                .ok()
+                .filter(|v| !v.is_empty())
+                .map(|h| PathBuf::from(h).join(".config").to_string_lossy().into_owned())
+        })
+        .unwrap_or_else(|| ".".to_string());
+    user_data_dir_for(Path::new(&base), app_channel())
 }
 
 // ---------------------------------------------------------------------------

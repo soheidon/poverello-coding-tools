@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use sha2::Digest;
 use std::io::Write;
 use std::net::TcpStream;
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -6169,32 +6170,28 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        Ok(None)
+        Ok(rfd::FileDialog::new()
+            .set_title("Select Poverello Executable")
+            .pick_file()
+            .map(|p| p.to_string_lossy().into_owned()))
     }
 }
 
 #[tauri::command]
 fn select_project_folder_dialog() -> Result<Option<String>, String> {
-    #[cfg(target_os = "windows")]
+    if let Some(path) = rfd::FileDialog::new()
+        .set_title("Select Project Folder")
+        .pick_folder()
     {
-        if let Some(path) = rfd::FileDialog::new()
-            .set_title("Select Project Folder")
-            .pick_folder()
-        {
-            let canonical = path
-                .canonicalize()
-                .map_err(|e| format!("Cannot canonicalize path: {e}"))?;
-            let repo = match plan_manager::find_enclosing_repo_root(&canonical) {
-                Ok(r) => r,
-                Err(_) => canonical,
-            };
-            Ok(Some(repo.to_string_lossy().into_owned()))
-        } else {
-            Ok(None)
-        }
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
+        let canonical = path
+            .canonicalize()
+            .map_err(|e| format!("Cannot canonicalize path: {e}"))?;
+        let repo = match plan_manager::find_enclosing_repo_root(&canonical) {
+            Ok(r) => r,
+            Err(_) => canonical,
+        };
+        Ok(Some(repo.to_string_lossy().into_owned()))
+    } else {
         Ok(None)
     }
 }
@@ -8026,40 +8023,33 @@ fn select_plan_folder_dialog(
         .canonicalize()
         .map_err(|e| format!("Cannot canonicalize repo root: {e}"))?;
 
-    #[cfg(target_os = "windows")]
-    {
-        let starting_dir = if repo_root.join(plan_manager::PLAN_DIR_NAME).is_dir() {
-            repo_root.join(plan_manager::PLAN_DIR_NAME)
-        } else {
-            repo_root.clone()
-        };
-        let picked = rfd::FileDialog::new()
-            .set_title("Select Plan Folder")
-            .set_directory(&starting_dir)
-            .pick_folder();
+    let starting_dir = if repo_root.join(plan_manager::PLAN_DIR_NAME).is_dir() {
+        repo_root.join(plan_manager::PLAN_DIR_NAME)
+    } else {
+        repo_root.clone()
+    };
+    let picked = rfd::FileDialog::new()
+        .set_title("Select Plan Folder")
+        .set_directory(&starting_dir)
+        .pick_folder();
 
-        if let Some(path) = picked {
-            let canonical_picked = path
-                .canonicalize()
-                .map_err(|e| format!("Cannot canonicalize picked folder: {e}"))?;
-            if !canonical_picked.starts_with(&canonical_repo) {
-                return Err("Selected folder must be inside the repository root".to_string());
-            }
-            let rel = canonical_picked
-                .strip_prefix(&canonical_repo)
-                .map_err(|e| e.to_string())?;
-            let rel_str = rel.to_string_lossy().replace('\\', "/");
-            Ok(Some(if rel_str.is_empty() {
-                ".".to_string()
-            } else {
-                rel_str
-            }))
-        } else {
-            Ok(None)
+    if let Some(path) = picked {
+        let canonical_picked = path
+            .canonicalize()
+            .map_err(|e| format!("Cannot canonicalize picked folder: {e}"))?;
+        if !canonical_picked.starts_with(&canonical_repo) {
+            return Err("Selected folder must be inside the repository root".to_string());
         }
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
+        let rel = canonical_picked
+            .strip_prefix(&canonical_repo)
+            .map_err(|e| e.to_string())?;
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        Ok(Some(if rel_str.is_empty() {
+            ".".to_string()
+        } else {
+            rel_str
+        }))
+    } else {
         Ok(None)
     }
 }
@@ -11829,25 +11819,48 @@ pub struct PortProcessInfo {
 
 #[tauri::command]
 fn get_port_4000_process() -> Result<PortProcessInfo, String> {
-    let output = std::process::Command::new("cmd")
-        .args(["/C", "netstat -ano | findstr :4000"])
-        .creation_flags(0x08000000)
-        .output()
-        .map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    {
+        let output = std::process::Command::new("cmd")
+            .args(["/C", "netstat -ano | findstr :4000"])
+            .creation_flags(0x08000000)
+            .output()
+            .map_err(|e| e.to_string())?;
 
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
 
-    // Extract PID from LISTENING line (5th whitespace-delimited token)
-    let pid = stdout
-        .lines()
-        .find(|line| line.to_uppercase().contains("LISTENING"))
-        .and_then(|line| line.split_whitespace().nth(4).map(|s| s.to_string()))
-        .unwrap_or_default();
+        // Extract PID from LISTENING line (5th whitespace-delimited token)
+        let pid = stdout
+            .lines()
+            .find(|line| line.to_uppercase().contains("LISTENING"))
+            .and_then(|line| line.split_whitespace().nth(4).map(|s| s.to_string()))
+            .unwrap_or_default();
 
-    Ok(PortProcessInfo {
-        pid,
-        raw_output: stdout,
-    })
+        Ok(PortProcessInfo {
+            pid,
+            raw_output: stdout,
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let output = std::process::Command::new("lsof")
+            .args(["-nP", "-iTCP:4000", "-sTCP:LISTEN", "-t"])
+            .output()
+            .map_err(|e| e.to_string())?;
+
+        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        let pid = stdout
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty() && line.chars().all(|c| c.is_ascii_digit()))
+            .unwrap_or_default()
+            .to_string();
+
+        Ok(PortProcessInfo {
+            pid,
+            raw_output: stdout,
+        })
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -12402,11 +12415,23 @@ fn find_claude_configs() -> Result<Vec<ClaudeConfigCandidate>, String> {
     let mut dirs: Vec<PathBuf> = Vec::new();
     let mut seen: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
 
+    #[cfg(windows)]
     let vars: &[(&str, &str)] = &[
         ("APPDATA", "Claude"),
         ("LOCALAPPDATA", "Claude"),
         ("LOCALAPPDATA", "Claude-3p\\configLibrary"),
         ("USERPROFILE", ".claude"),
+    ];
+    #[cfg(target_os = "macos")]
+    let vars: &[(&str, &str)] = &[
+        ("HOME", "Library/Application Support/Claude"),
+        ("HOME", ".claude"),
+    ];
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let vars: &[(&str, &str)] = &[
+        ("XDG_CONFIG_HOME", "Claude"),
+        ("HOME", ".config/Claude"),
+        ("HOME", ".claude"),
     ];
 
     for (env_var, subdir) in vars {
@@ -24776,6 +24801,7 @@ mod tests {
         assert_eq!(unresolved[0].repo_path, None);
     }
 
+    #[cfg(windows)]
     #[test]
     fn test_project_plan_slots_first_write_does_not_overwrite_concurrent_file() {
         let temp = tempfile::tempdir().unwrap();

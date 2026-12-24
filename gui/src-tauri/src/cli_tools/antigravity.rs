@@ -227,14 +227,28 @@ pub struct AntigravityCliAuthLaunchPlan {
 pub(super) const ANTIGRAVITY_AUTH_TEMP_PREFIX: &str = "poverello-agy-auth-";
 pub(super) const WINDOWS_CREATE_NEW_CONSOLE: u32 = 0x00000010;
 
+#[cfg(windows)]
+pub(super) const ANTIGRAVITY_CLI_EXE_NAME: &str = "agy.exe";
+#[cfg(not(windows))]
+pub(super) const ANTIGRAVITY_CLI_EXE_NAME: &str = "agy";
+
 pub fn default_antigravity_cli_exe_path() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .map(|p| p.join("agy").join("bin").join("agy.exe"))
+    #[cfg(windows)]
+    {
+        std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .map(|p| p.join("agy").join("bin").join(ANTIGRAVITY_CLI_EXE_NAME))
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .map(|p| p.join(".local").join("bin").join(ANTIGRAVITY_CLI_EXE_NAME))
+    }
 }
 
 /// Resolve Antigravity CLI from its documented install location first, then
-/// from exact `agy.exe` entries in the current process PATH.
+/// from exact executable entries (`agy.exe` on Windows, `agy` on Unix) in the current process PATH.
 pub(super) const ANTIGRAVITY_PATH_CANDIDATE_LIMIT: usize = 128;
 
 pub fn resolve_antigravity_cli_exe_path() -> Option<PathBuf> {
@@ -262,7 +276,7 @@ pub(super) fn resolve_antigravity_cli_exe_path_from(
                 continue;
             }
         }
-        let candidate = directory.join("agy.exe");
+        let candidate = directory.join(ANTIGRAVITY_CLI_EXE_NAME);
         if let Ok(path) = validate_antigravity_cli_exe_path(Some(&candidate)) {
             return Some(path);
         }
@@ -278,11 +292,11 @@ pub fn validate_antigravity_cli_exe_path(agy_path: Option<&Path>) -> Result<Path
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
 
     let exe = agy_path.ok_or_else(|| {
-        "agy.exe was not found at the default install path or in PATH.".to_string()
+        format!("{ANTIGRAVITY_CLI_EXE_NAME} was not found at the default install path or in PATH.")
     })?;
 
     let meta = std::fs::symlink_metadata(exe)
-        .map_err(|_| "agy.exe was not found at the default install path or in PATH.".to_string())?;
+        .map_err(|_| format!("{ANTIGRAVITY_CLI_EXE_NAME} was not found at the default install path or in PATH."))?;
 
     #[cfg(windows)]
     let is_reparse =
@@ -291,10 +305,10 @@ pub fn validate_antigravity_cli_exe_path(agy_path: Option<&Path>) -> Result<Path
     let is_reparse = meta.file_type().is_symlink();
 
     if is_reparse {
-        return Err("agy.exe path is a symbolic link or reparse point.".to_string());
+        return Err(format!("{ANTIGRAVITY_CLI_EXE_NAME} path is a symbolic link or reparse point."));
     }
     if !meta.is_file() {
-        return Err("agy.exe path is not a regular file.".to_string());
+        return Err(format!("{ANTIGRAVITY_CLI_EXE_NAME} path is not a regular file."));
     }
     Ok(exe.to_path_buf())
 }
@@ -1393,6 +1407,7 @@ pub fn run_antigravity_cli_command_bounded(
     }
     let out_res = out_rx.recv_timeout(Duration::from_millis(500));
     let err_res = err_rx.recv_timeout(Duration::from_millis(500));
+    let drain_completed = out_res.is_ok() && err_res.is_ok();
     AntigravityProcessOutcome {
         exit_code,
         stdout: out_res.unwrap_or_default(),
@@ -1400,7 +1415,7 @@ pub fn run_antigravity_cli_command_bounded(
         timed_out,
         overflowed,
         termination_confirmed,
-        drain_completed: out_res.is_ok() && err_res.is_ok(),
+        drain_completed,
     }
 }
 

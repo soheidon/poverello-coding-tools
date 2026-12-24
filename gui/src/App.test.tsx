@@ -60,6 +60,7 @@ vi.mock("./windowSizing", () => ({
 }));
 
 vi.mock("./components/TitleBar", () => ({
+  isMacOS: () => false,
   default: ({ onTabChange }: {
     onTabChange: (tab: "gateway" | "mcp" | "poverello" | "antigravityAutocode" | "codexAutocode" | "orchestrator" | "autoConverge" | "settings") => void;
   }) => (

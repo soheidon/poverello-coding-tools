@@ -11,7 +11,7 @@ description: 計画作成と独立計画レビュー専用のCodex Skill。承�
   1. **ファイルベース解決（明示指定またはリポジトリ内ミラー＋Stable正本レジストリ照合）**:
      本Skill同梱の `scripts/plan_cas_helper.py` を用いて対象プランを解決する（Tauri IPC や MCP は必須としない）。
      - ユーザーが明示的なプランパスを指定した場合は `python "<skill_dir>/scripts/plan_cas_helper.py" resolve --surface codex --plan "<explicit_path>"` を実行する。
-     - 明示指定がない場合は `python "<skill_dir>/scripts/plan_cas_helper.py" resolve --surface codex` を実行し、カレントGitリポジトリの `.plan/.active-plan.json`（`surfaces.codex.active_plan_path`）を候補として取得したうえで、必ず Poverello 正本レジストリ（`%APPDATA%\Poverello\project-registry.json`、または隔離検証時の `POVERELLO_REGISTRY_PATH`）と照合する。
+     - 明示指定がない場合は `python "<skill_dir>/scripts/plan_cas_helper.py" resolve --surface codex`（macOS / Linux では `python3`）を実行し、カレントGitリポジトリの `.plan/.active-plan.json`（`surfaces.codex.active_plan_path`）を候補として取得したうえで、必ず Poverello 正本レジストリ（Windows: `%APPDATA%\Poverello\project-registry.json`、macOS: `$HOME/Library/Application Support/Poverello/project-registry.json`、その他Unix: `$XDG_CONFIG_HOME/Poverello/project-registry.json` または `$HOME/.config/Poverello/project-registry.json`、隔離検証時: `POVERELLO_REGISTRY_PATH`）と照合する。
      - `plan_cas_helper.py` は、(a) 明示パスとレジストリ登録値の一致、(b) `.active-plan.json` ミラーとレジストリ登録値の一致、(c) `surfaces.codex` が明示解除（`null`）されていないこと、(d) リポジトリ境界・`.md`拡張子・symlink/reparse point 不在、(e) アプリと同じ規則で解決したCodex homeの `pov-review-settings.json` にある `workflow_role_assignments.codex` のPlanner/Reviser割当（`codex_session` / `codex`）を検証する。`CODEX_HOME` が空ならWindowsは `%USERPROFILE%\.codex`、それ以外は `$HOME/.codex` を使う。`.active-plan.json` の旧 `role_assignments` / `project_roles` は移行専用で、Workflow実行時に参照しない。
   2. **未解決時の安全な停止 (Fail Closed)**:
      レジストリが読めない、リポジトリ未登録、明示パスやミラーがレジストリと不一致、複数候補、symlink/reparse point によるリポジトリ外参照、または解除済み surface の場合は、別プロジェクトや旧slotへフォールバックせず、`BLOCKED` メッセージを出力して即座に停止する。
@@ -86,7 +86,7 @@ Active Plan File（`.plan/<name>.md`）を作業状態の永続的正本（Groun
    - 同意が得られない場合は Reviewer を起動せず `REVIEW_SKIPPED` として停止する。
 
 3. **安全なディスパッチ**:
-   - 外部独立レビューを実行する場合は、同梱の `scripts/codex-review-dispatcher.ps1` を通じて固定CLI・固定引数・read-onlyスナップショットで実行する。
+   - 外部独立レビューを実行する場合は、Windows環境では同梱の `scripts/codex-review-dispatcher.ps1`、macOS/Linux環境では同梱の `scripts/codex_review_dispatcher.py`（`python3 "<skill_dir>/scripts/codex_review_dispatcher.py" --snapshot-dir ... --reviewers ...`）を通じて固定CLI・固定引数・read-onlyスナップショットで実行する。
    - `codex` は外部Reviewerとして受け付けず、ディスパッチャーへ渡さない。
    - スナップショットおよびその全配下ファイルの symlink/reparse point を再帰検証し、外部参照や脱出経路が存在する場合は即座に実行拒否する。
    - Windows環境ではプロセスを `CREATE_SUSPENDED` で生成し、親パイプハンドルの継承制御を行ったうえで Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) に割り当てた後に `ResumeThread` で実行する。タイムアウト・キャンセル・異常終了時は `TerminateJobObject` により子孫プロセスを含めて確実に強制終了し、回収を確認する（終了未確認時は自動再試行せず結果不明として停止）。

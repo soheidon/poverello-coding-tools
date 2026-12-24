@@ -268,6 +268,7 @@ use super::types::*;
         assert_eq!(res.status, "busy");
     }
 
+    #[cfg(windows)]
     #[test]
     fn test_resolve_koffi_module_path_resolves_dev_and_staged_resource() {
         // Dev node_modules (asserted when koffi is installed in the host repo)
@@ -1525,12 +1526,12 @@ use super::types::*;
         let path_dir = temp.path().join("path-entry");
         let later_path_dir = temp.path().join("later-path-entry");
         std::fs::create_dir_all(&default_dir).unwrap();
-        std::fs::create_dir_all(invalid_dir.join("agy.exe")).unwrap();
+        std::fs::create_dir_all(invalid_dir.join(ANTIGRAVITY_CLI_EXE_NAME)).unwrap();
         std::fs::create_dir_all(&path_dir).unwrap();
         std::fs::create_dir_all(&later_path_dir).unwrap();
-        let default_exe = default_dir.join("agy.exe");
-        let path_exe = path_dir.join("agy.exe");
-        let later_path_exe = later_path_dir.join("agy.exe");
+        let default_exe = default_dir.join(ANTIGRAVITY_CLI_EXE_NAME);
+        let path_exe = path_dir.join(ANTIGRAVITY_CLI_EXE_NAME);
+        let later_path_exe = later_path_dir.join(ANTIGRAVITY_CLI_EXE_NAME);
         std::fs::write(&default_exe, b"default binary").unwrap();
         std::fs::write(&path_exe, b"PATH binary").unwrap();
         std::fs::write(&later_path_exe, b"later PATH binary").unwrap();
@@ -1556,7 +1557,7 @@ use super::types::*;
 
         let beyond_limit_dir = temp.path().join("beyond-limit");
         std::fs::create_dir_all(&beyond_limit_dir).unwrap();
-        let beyond_limit_exe = beyond_limit_dir.join("agy.exe");
+        let beyond_limit_exe = beyond_limit_dir.join(ANTIGRAVITY_CLI_EXE_NAME);
         std::fs::write(&beyond_limit_exe, b"beyond limit binary").unwrap();
         let mut many_path_dirs = (0..ANTIGRAVITY_PATH_CANDIDATE_LIMIT)
             .map(|index| temp.path().join(format!("missing-{index}")))
@@ -4060,6 +4061,7 @@ Node.js (LTS)    OpenJS.NodeJS.LTS  24.17.0 winget
         assert!(parse_msiexec_product_code_with_sysroot(r#"msiexec.exe /I{12345678-1234-1234-1234-1234567890AB} /X{12345678-1234-1234-1234-1234567890AC}"#, Some(r"C:\Windows")).is_err());
     }
 
+    #[cfg(windows)]
     #[test]
     fn test_validate_and_select_msi_entry_strict_checks() {
         let valid_guid = "{11111111-2222-3333-4444-555555555555}";
@@ -4134,6 +4136,7 @@ Node.js (LTS)    OpenJS.NodeJS.LTS  24.17.0 winget
         assert_eq!(err.0, NodeNpmUninstallOutcome::AmbiguousInstall);
     }
 
+    #[cfg(windows)]
     #[tokio::test]
     async fn test_run_node_npm_uninstall_winget_msi_and_guards() {
         let lock = std::sync::atomic::AtomicBool::new(false);

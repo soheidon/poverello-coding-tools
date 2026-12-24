@@ -1,7 +1,7 @@
 import { useState, useMemo, useCallback, useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow, LogicalSize, currentMonitor } from "@tauri-apps/api/window";
-import TitleBar from "./components/TitleBar";
+import TitleBar, { isMacOS } from "./components/TitleBar";
 import Header from "./components/Header";
 import ProviderTiles from "./components/ProviderTiles";
 import StatusPanel from "./components/StatusPanel";
@@ -42,7 +42,8 @@ type MainTab = "gateway" | "mcp" | "antigravityAutocode" | "codexAutocode" | "po
 
 function AppContent() {
   const { t } = useTranslation();
-  const [mainTab, setMainTab] = useState<MainTab>("gateway");
+  const macOS = isMacOS();
+  const [mainTab, setMainTab] = useState<MainTab>(macOS ? "antigravityAutocode" : "gateway");
   const [settingsTab, setSettingsTab] = useState<"general" | "cliTools" | "claudeDesktop" | "antigravityMcp" | "antigravitySkillsRules" | "codexSkillsRules" | "orchestrator">("general");
   const { managedRunning, loading: proxyLoading, error: proxyError, diag: proxyDiag, successMessage, start, stop, clearDiag } = useProxyToggle();
   const { data: health, error: healthError, loading: healthLoading, refresh: healthRefresh } = useHealthCheck(managedRunning);
@@ -246,8 +247,9 @@ function AppContent() {
 
   const handleMainTabChange = useCallback((tab: MainTab | "autoConverge") => {
     if (tab === "autoConverge") return;
+    if (macOS && (tab === "gateway" || tab === "mcp")) return;
     setMainTab(tab);
-  }, []);
+  }, [macOS]);
 
   const openAgentOptSettings = useCallback(() => {
     setSettingsTab("antigravitySkillsRules");
@@ -304,20 +306,24 @@ function AppContent() {
             >
               {t("settings.nav.general")}
             </button>
-            <button
-              type="button"
-              className={`settings-nav-item ${settingsTab === "claudeDesktop" ? "active" : ""}`}
-              onClick={() => setSettingsTab("claudeDesktop")}
-            >
-              {t("settings.nav.claudeDesktop")}
-            </button>
-            <button
-              type="button"
-              className={`settings-nav-item ${settingsTab === "antigravityMcp" ? "active" : ""}`}
-              onClick={() => setSettingsTab("antigravityMcp")}
-            >
-              {t("settings.nav.antigravityMcp")}
-            </button>
+            {!macOS && (
+              <button
+                type="button"
+                className={`settings-nav-item ${settingsTab === "claudeDesktop" ? "active" : ""}`}
+                onClick={() => setSettingsTab("claudeDesktop")}
+              >
+                {t("settings.nav.claudeDesktop")}
+              </button>
+            )}
+            {!macOS && (
+              <button
+                type="button"
+                className={`settings-nav-item ${settingsTab === "antigravityMcp" ? "active" : ""}`}
+                onClick={() => setSettingsTab("antigravityMcp")}
+              >
+                {t("settings.nav.antigravityMcp")}
+              </button>
+            )}
             <button
               type="button"
               className={`settings-nav-item ${settingsTab === "cliTools" ? "active" : ""}`}
@@ -346,13 +352,13 @@ function AppContent() {
                 <div id="application-updates-slot" />
                 <LanguageSelector />
                 <TimezoneSettingPanel />
-                <ModelPricingAccordion />
+                {!macOS && <ModelPricingAccordion />}
               </>
             )}
             {settingsTab === "cliTools" && (
               <CliToolsSettingsPanel />
             )}
-            {settingsTab === "claudeDesktop" && (
+            {!macOS && settingsTab === "claudeDesktop" && (
               <>
                 <ApiKeyPanel
                   config={config}
@@ -376,7 +382,7 @@ function AppContent() {
                 <ConfigPanelContent />
               </>
             )}
-            {settingsTab === "antigravityMcp" && (
+            {!macOS && settingsTab === "antigravityMcp" && (
               <McpSettingPanel config={config} refreshConfig={refreshConfig} />
             )}
             {settingsTab === "antigravitySkillsRules" && (
@@ -390,13 +396,13 @@ function AppContent() {
             )}
           </main>
         </div>
-      ) : mainTab === "gateway" ? (
+      ) : mainTab === "gateway" && !macOS ? (
         <div className="dashboard-page">
           <ProviderTiles health={health} onConfigChanged={handleConfigChanged} refreshKey={configVersion} onSwitchMessage={setSwitchMessage} />
           <StatusPanel health={health} healthError={healthError} healthLoading={healthLoading} refreshKey={configVersion} />
           <LogPanel collapsed={logCollapsed} onToggleCollapse={handleLogToggle} />
         </div>
-      ) : mainTab === "mcp" ? (
+      ) : mainTab === "mcp" && !macOS ? (
         <McpPanel config={config} refreshConfig={refreshConfig} />
       ) : mainTab === "antigravityAutocode" || mainTab === "poverello" ? (
         <PoverelloPanel onOpenAgentOptSettings={openAgentOptSettings} />

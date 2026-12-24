@@ -107,7 +107,7 @@ Active Plan File（`.plan/<name>.md`）を作業状態の永続的正本（Groun
    - 同意が得られない場合は Reviewer を起動せず `REVIEW_SKIPPED` として停止する。
 
 3. **安全なディスパッチ**:
-   - 外部独立レビューを実行する場合は、同梱の `scripts/codex-review-dispatcher.ps1` を通じて固定CLI・固定引数・read-onlyスナップショットで最大2件並列実行する。
+   - 外部独立レビューを実行する場合は、Windows環境では同梱の `scripts/codex-review-dispatcher.ps1`、macOS/Linux環境では同梱の `scripts/codex_review_dispatcher.py`（`python3 "<skill_dir>/scripts/codex_review_dispatcher.py" --snapshot-dir ... --reviewers ...`）を通じて固定CLI・固定引数・read-onlyスナップショットで最大2件並列実行する。
    - `codex` は外部Reviewerとして受け付けず、ディスパッチャーへ渡さない。
    - スナップショットおよびその全配下ファイルの symlink/reparse point を再帰検証し、外部参照や脱出経路が存在する場合は即座に実行拒否する。
    - Windows環境ではプロセスを `CREATE_SUSPENDED` で生成し、親パイプハンドルの継承制御を行ったうえで Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) に割り当てた後に `ResumeThread` で実行する。タイムアウト・キャンセル・異常終了時は `TerminateJobObject` により子孫プロセスを含めて確実に強制終了し、回収を確認する（終了未確認時は自動再試行せず結果不明として停止）。

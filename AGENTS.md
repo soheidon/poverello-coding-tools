@@ -45,5 +45,20 @@
   implementation. If a plan's assumption fails, capture the evidence and revise
   the smallest affected part instead of restarting the entire plan.
 
+## Release signing keys
+
+- Local production Updater signing keys are stored in `.GitHubReleases/` at the
+  repository root (ignored via `.gitignore`; never commit or upload these files).
+  - Private key: `.GitHubReleases/production.key`
+  - Password file: `.GitHubReleases/.production-password`
+  - Public key: `.GitHubReleases/production.key.pub`
+  - Key metadata: `.GitHubReleases/public-key-info.json` (public key ID:
+    `86A10C13103638D7`)
+- Never print, log, paste into chat/issues, or commit the contents of
+  `production.key` or `.production-password`.
+- On Windows, the original backup copy may also exist at
+  `%USERPROFILE%\.tauri\poverello-release-keys\`. Do not delete or overwrite
+  key files without explicit user authorization.
+
 For Windows development and troubleshooting findings (MSVC, WebView2 profiles,
 and ACL observations), consult [`docs/development/windows.md`](docs/development/windows.md).

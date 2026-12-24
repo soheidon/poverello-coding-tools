@@ -3340,6 +3340,7 @@ fn main() {
         assert_eq!(args[10], "echo hi");
     }
 
+    #[cfg(windows)]
     #[tokio::test]
     async fn local_fixture_process_runner_plumbing_helper_test() {
         let dir = tempdir().unwrap();

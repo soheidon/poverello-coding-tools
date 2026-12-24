@@ -15,6 +15,7 @@ const POV_BUILD_REVIEW_OPENAI_YAML: &str = include_str!("../resources/codex-skil
 const POV_FULL_CYCLE_SKILL_MD: &str = include_str!("../resources/codex-skills/pov-full-cycle/SKILL.md");
 const POV_FULL_CYCLE_OPENAI_YAML: &str = include_str!("../resources/codex-skills/pov-full-cycle/agents/openai.yaml");
 const CODEX_REVIEW_DISPATCHER_PS1: &str = include_str!("../resources/codex-skills/pov-plan-only/scripts/codex-review-dispatcher.ps1");
+const CODEX_REVIEW_DISPATCHER_PY: &str = include_str!("../resources/codex-skills/pov-plan-only/scripts/codex_review_dispatcher.py");
 const POV_PLAN_ONLY_CAS_HELPER_PY: &str = include_str!("../resources/codex-skills/pov-plan-only/scripts/plan_cas_helper.py");
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -168,6 +169,29 @@ pub fn get_known_historical_manifests(skill_name: &str) -> Vec<Vec<SkillFileMani
     // Fixed known official historical release manifests (v1 & v2 schema releases)
     match skill_name {
         "pov-plan-only" => vec![
+            // v0.29.1 historical manifest (before macOS codex_review_dispatcher.py)
+            vec![
+                SkillFileManifest {
+                    relative_path: "SKILL.md".to_string(),
+                    content: String::new(),
+                    sha256: "31dd8a76c49e903abefecf3b50ef753fa441f3e3a694ec66502681b5d4425c26".to_string(),
+                },
+                SkillFileManifest {
+                    relative_path: "agents/openai.yaml".to_string(),
+                    content: String::new(),
+                    sha256: "fc619bc1dad7e8b44d4d2da80c618b7876ba09841993d2b7fec405055ef372ed".to_string(),
+                },
+                SkillFileManifest {
+                    relative_path: "scripts/codex-review-dispatcher.ps1".to_string(),
+                    content: String::new(),
+                    sha256: "c9b07d3bc219077a1b1eac7d7e99d839a7082326d52691cbbc9fae55b0690a98".to_string(),
+                },
+                SkillFileManifest {
+                    relative_path: "scripts/plan_cas_helper.py".to_string(),
+                    content: String::new(),
+                    sha256: "982da58d7e7dbe0446cf9e2e014d621ff86b42aabc11ab70eee452b2402227c1".to_string(),
+                },
+            ],
             vec![
                 SkillFileManifest {
                     relative_path: "SKILL.md".to_string(),
@@ -263,6 +287,29 @@ pub fn get_known_historical_manifests(skill_name: &str) -> Vec<Vec<SkillFileMani
             ],
         ],
         "pov-build-review" => vec![
+            // v0.29.1 historical manifest (before macOS codex_review_dispatcher.py)
+            vec![
+                SkillFileManifest {
+                    relative_path: "SKILL.md".to_string(),
+                    content: String::new(),
+                    sha256: "43e238bde22bbc76b815d0702e7ffa4af11e614dab38f27383b1273b8bdde746".to_string(),
+                },
+                SkillFileManifest {
+                    relative_path: "agents/openai.yaml".to_string(),
+                    content: String::new(),
+                    sha256: "fc619bc1dad7e8b44d4d2da80c618b7876ba09841993d2b7fec405055ef372ed".to_string(),
+                },
+                SkillFileManifest {
+                    relative_path: "scripts/codex-review-dispatcher.ps1".to_string(),
+                    content: String::new(),
+                    sha256: "c9b07d3bc219077a1b1eac7d7e99d839a7082326d52691cbbc9fae55b0690a98".to_string(),
+                },
+                SkillFileManifest {
+                    relative_path: "scripts/plan_cas_helper.py".to_string(),
+                    content: String::new(),
+                    sha256: "982da58d7e7dbe0446cf9e2e014d621ff86b42aabc11ab70eee452b2402227c1".to_string(),
+                },
+            ],
             vec![
                 SkillFileManifest {
                     relative_path: "SKILL.md".to_string(),
@@ -335,6 +382,29 @@ pub fn get_known_historical_manifests(skill_name: &str) -> Vec<Vec<SkillFileMani
             ],
         ],
         "pov-full-cycle" => vec![
+            // v0.29.1 historical manifest (before macOS codex_review_dispatcher.py)
+            vec![
+                SkillFileManifest {
+                    relative_path: "SKILL.md".to_string(),
+                    content: String::new(),
+                    sha256: "8c64faa834d41fbca22a5231bb3b0e9a3320a2059c6a4fcee67fcf6f1a4d77cf".to_string(),
+                },
+                SkillFileManifest {
+                    relative_path: "agents/openai.yaml".to_string(),
+                    content: String::new(),
+                    sha256: "fc619bc1dad7e8b44d4d2da80c618b7876ba09841993d2b7fec405055ef372ed".to_string(),
+                },
+                SkillFileManifest {
+                    relative_path: "scripts/codex-review-dispatcher.ps1".to_string(),
+                    content: String::new(),
+                    sha256: "c9b07d3bc219077a1b1eac7d7e99d839a7082326d52691cbbc9fae55b0690a98".to_string(),
+                },
+                SkillFileManifest {
+                    relative_path: "scripts/plan_cas_helper.py".to_string(),
+                    content: String::new(),
+                    sha256: "982da58d7e7dbe0446cf9e2e014d621ff86b42aabc11ab70eee452b2402227c1".to_string(),
+                },
+            ],
             vec![
                 SkillFileManifest {
                     relative_path: "SKILL.md".to_string(),
@@ -438,6 +508,11 @@ pub fn get_template_manifest(skill_name: &str) -> Result<Vec<SkillFileManifest>,
                 sha256: compute_sha256(CODEX_REVIEW_DISPATCHER_PS1.as_bytes()),
             },
             SkillFileManifest {
+                relative_path: "scripts/codex_review_dispatcher.py".to_string(),
+                content: CODEX_REVIEW_DISPATCHER_PY.to_string(),
+                sha256: compute_sha256(CODEX_REVIEW_DISPATCHER_PY.as_bytes()),
+            },
+            SkillFileManifest {
                 relative_path: "scripts/plan_cas_helper.py".to_string(),
                 content: POV_PLAN_ONLY_CAS_HELPER_PY.to_string(),
                 sha256: compute_sha256(POV_PLAN_ONLY_CAS_HELPER_PY.as_bytes()),
@@ -460,6 +535,11 @@ pub fn get_template_manifest(skill_name: &str) -> Result<Vec<SkillFileManifest>,
                 sha256: compute_sha256(CODEX_REVIEW_DISPATCHER_PS1.as_bytes()),
             },
             SkillFileManifest {
+                relative_path: "scripts/codex_review_dispatcher.py".to_string(),
+                content: CODEX_REVIEW_DISPATCHER_PY.to_string(),
+                sha256: compute_sha256(CODEX_REVIEW_DISPATCHER_PY.as_bytes()),
+            },
+            SkillFileManifest {
                 relative_path: "scripts/plan_cas_helper.py".to_string(),
                 content: POV_PLAN_ONLY_CAS_HELPER_PY.to_string(),
                 sha256: compute_sha256(POV_PLAN_ONLY_CAS_HELPER_PY.as_bytes()),
@@ -480,6 +560,11 @@ pub fn get_template_manifest(skill_name: &str) -> Result<Vec<SkillFileManifest>,
                 relative_path: "scripts/codex-review-dispatcher.ps1".to_string(),
                 content: CODEX_REVIEW_DISPATCHER_PS1.to_string(),
                 sha256: compute_sha256(CODEX_REVIEW_DISPATCHER_PS1.as_bytes()),
+            },
+            SkillFileManifest {
+                relative_path: "scripts/codex_review_dispatcher.py".to_string(),
+                content: CODEX_REVIEW_DISPATCHER_PY.to_string(),
+                sha256: compute_sha256(CODEX_REVIEW_DISPATCHER_PY.as_bytes()),
             },
             SkillFileManifest {
                 relative_path: "scripts/plan_cas_helper.py".to_string(),
@@ -877,11 +962,37 @@ fn check_symlink_or_reparse(path: &Path) -> bool {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn is_macos_system_root_symlink(path: &Path) -> bool {
+    let expected_target = match path.to_str() {
+        Some("/var") => "private/var",
+        Some("/tmp") => "private/tmp",
+        Some("/etc") => "private/etc",
+        _ => return false,
+    };
+    let is_symlink = std::fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false);
+    if !is_symlink {
+        return false;
+    }
+    std::fs::read_link(path)
+        .map(|target| {
+            let s = target.to_string_lossy();
+            s == expected_target || s == format!("/{expected_target}")
+        })
+        .unwrap_or(false)
+}
+
 fn validate_no_reparse_components(path: &Path) -> Result<(), String> {
     let components: Vec<_> = path.ancestors().collect();
     for component in components.into_iter().rev() {
         match std::fs::symlink_metadata(component) {
             Ok(metadata) if is_symlink_or_reparse(&metadata) => {
+                #[cfg(target_os = "macos")]
+                if is_macos_system_root_symlink(component) {
+                    continue;
+                }
                 return Err(format!("Path contains a symlink or reparse point: {}", component.display()));
             }
             Ok(_) => {}
@@ -1819,11 +1930,12 @@ mod tests {
     fn test_template_manifests_validity() {
         for name in SKILL_NAMES {
             let m = get_template_manifest(name).expect("manifest should load");
-            let expected_len = 4;
+            let expected_len = 5;
             assert_eq!(m.len(), expected_len);
             assert!(m.iter().any(|f| f.relative_path == "SKILL.md"));
             assert!(m.iter().any(|f| f.relative_path == "agents/openai.yaml"));
             assert!(m.iter().any(|f| f.relative_path == "scripts/codex-review-dispatcher.ps1"));
+            assert!(m.iter().any(|f| f.relative_path == "scripts/codex_review_dispatcher.py"));
             assert!(m.iter().any(|f| f.relative_path == "scripts/plan_cas_helper.py"));
             for file in &m {
                 assert!(!file.content.is_empty());
@@ -2170,6 +2282,7 @@ mod tests {
         let yaml_manifest = get_template_manifest("pov-build-review").unwrap();
         let yaml_file = yaml_manifest.iter().find(|f| f.relative_path == "agents/openai.yaml").unwrap();
         let disp_file = yaml_manifest.iter().find(|f| f.relative_path == "scripts/codex-review-dispatcher.ps1").unwrap();
+        let py_disp_file = yaml_manifest.iter().find(|f| f.relative_path == "scripts/codex_review_dispatcher.py").unwrap();
         let helper_hash = compute_sha256(b"old helper version");
         let mut mocks = HashMap::new();
         mocks.insert(
@@ -2182,6 +2295,7 @@ mod tests {
                 },
                 yaml_file.clone(),
                 disp_file.clone(),
+                py_disp_file.clone(),
                 SkillFileManifest {
                     relative_path: "scripts/plan_cas_helper.py".to_string(),
                     content: "old helper version".to_string(),

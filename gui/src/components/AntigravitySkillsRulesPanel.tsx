@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "../i18n";
 import PlanFolderLocationCard from "./PlanFolderLocationCard";
 import AgentOptCliSettingsCard from "./AgentOptCliSettingsCard";
+import { isMacOS } from "./TitleBar";
 import AutocodeDisplayCandidatesCard from "../features/cli-tools/AutocodeDisplayCandidatesCard";
 import type {
   AntigravityCommandsInfo,
@@ -252,7 +253,7 @@ export default function AntigravitySkillsRulesPanel() {
 
       <AutocodeDisplayCandidatesCard surface="antigravity" />
 
-      <AgentOptCliSettingsCard />
+      {!isMacOS() && <AgentOptCliSettingsCard />}
 
       {/* ── CARD 1: Workflow Commands ── */}
       <div className="settings-tile">
@@ -509,7 +510,7 @@ export default function AntigravitySkillsRulesPanel() {
         </div>
 
         {/* Poverello Rule (pov-direct.md) Install / Repair Card */}
-        {povRuleStatus && (
+        {!isMacOS() && povRuleStatus && (
           <div
             data-testid="pov-direct-rule-card"
             style={{

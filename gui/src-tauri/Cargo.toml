@@ -38,6 +38,7 @@ semver = "1.0"
 anthro-bridge-mcp-server = { path = "../../mcp-server" }
 rmcp = { version = "3", features = ["client", "transport-io", "transport-child-process"] }
 toml_edit = "0.20"
+tauri-plugin-updater = "2.14.1"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
@@ -60,7 +61,9 @@ windows-sys = { version = "0.59", features = [
     "Win32_Graphics_Gdi"
 ] }
 rfd = { version = "0.16", default-features = false, features = ["common-controls-v6"] }
-tauri-plugin-updater = "2.14.1"
+
+[target.'cfg(not(windows))'.dependencies]
+rfd = "0.16"
 
 [profile.release]
 # Reduce compiler stack pressure for the monolithic lib.rs (5 000+ lines).

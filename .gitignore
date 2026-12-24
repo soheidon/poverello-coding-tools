@@ -26,6 +26,7 @@ Thumbs.db
 
 # Release directory (use GitHub Releases instead)
 release/
+.GitHubReleases/
 .aider*
 .claude/
 CLAUDE.md

@@ -3,6 +3,11 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useTranslation } from "../i18n";
 import { version } from "../../package.json";
 
+export function isMacOS(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /mac/i.test(navigator.platform || "") || /macintosh|mac os x/i.test(navigator.userAgent || "");
+}
+
 interface TitleBarProps {
   activeTab?: "gateway" | "mcp" | "poverello" | "antigravityAutocode" | "codexAutocode" | "orchestrator" | "autoConverge" | "settings";
   onTabChange?: (tab: "gateway" | "mcp" | "poverello" | "antigravityAutocode" | "codexAutocode" | "orchestrator" | "autoConverge" | "settings") => void;
@@ -13,6 +18,7 @@ export default function TitleBar({
   onTabChange,
 }: TitleBarProps) {
   const { t } = useTranslation();
+  const macOS = isMacOS();
   const [title, setTitle] = useState<string>("Poverello");
   const [isMaximized, setIsMaximized] = useState<boolean>(false);
 
@@ -110,7 +116,7 @@ export default function TitleBar({
   return (
     <div className="custom-titlebar">
       {/* 1. App Branding & Workspace Index Tabs */}
-      <div className="titlebar-left">
+      <div className="titlebar-left" style={macOS ? { paddingLeft: 72 } : undefined}>
         <div
           className="titlebar-brand"
           data-tauri-drag-region
@@ -128,21 +134,25 @@ export default function TitleBar({
 
         {onTabChange && (
           <div className="titlebar-tabs">
-            <button
-              type="button"
-              className={`titlebar-tab titlebar-tab-gateway ${activeTab === "gateway" ? "titlebar-tab-active" : ""}`}
-              onClick={() => onTabChange("gateway")}
-            >
-              Gateway for Claude Desktop
-            </button>
+            {!macOS && (
+              <button
+                type="button"
+                className={`titlebar-tab titlebar-tab-gateway ${activeTab === "gateway" ? "titlebar-tab-active" : ""}`}
+                onClick={() => onTabChange("gateway")}
+              >
+                Gateway for Claude Desktop
+              </button>
+            )}
 
-            <button
-              type="button"
-              className={`titlebar-tab titlebar-tab-mcp ${activeTab === "mcp" ? "titlebar-tab-active" : ""}`}
-              onClick={() => onTabChange("mcp")}
-            >
-              MCP for Antigravity
-            </button>
+            {!macOS && (
+              <button
+                type="button"
+                className={`titlebar-tab titlebar-tab-mcp ${activeTab === "mcp" ? "titlebar-tab-active" : ""}`}
+                onClick={() => onTabChange("mcp")}
+              >
+                MCP for Antigravity
+              </button>
+            )}
 
             <button
               type="button"
@@ -180,7 +190,8 @@ export default function TitleBar({
         onDoubleClick={handleDoubleClick}
       />
 
-      {/* 4. Window Controls Region (Strictly NO drag-region) */}
+      {/* 4. Window Controls Region (Strictly NO drag-region; native traffic lights on macOS) */}
+      {!macOS && (
       <div className="titlebar-controls">
         <button
           type="button"
@@ -229,6 +240,7 @@ export default function TitleBar({
           </svg>
         </button>
       </div>
+      )}
     </div>
   );
 }

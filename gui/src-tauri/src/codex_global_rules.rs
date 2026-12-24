@@ -75,10 +75,37 @@ pub(crate) fn check_symlink_or_reparse(path: &Path) -> bool {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn is_macos_system_root_symlink(path: &Path) -> bool {
+    let expected_target = match path.to_str() {
+        Some("/var") => "private/var",
+        Some("/tmp") => "private/tmp",
+        Some("/etc") => "private/etc",
+        _ => return false,
+    };
+    let is_symlink = std::fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false);
+    if !is_symlink {
+        return false;
+    }
+    std::fs::read_link(path)
+        .map(|target| {
+            let s = target.to_string_lossy();
+            s == expected_target || s == format!("/{expected_target}")
+        })
+        .unwrap_or(false)
+}
+
 pub fn check_ancestors_symlink_or_reparse(path: &Path) -> bool {
     let mut cur = Some(path);
     while let Some(p) = cur {
         if check_symlink_or_reparse(p) {
+            #[cfg(target_os = "macos")]
+            if is_macos_system_root_symlink(p) {
+                cur = p.parent();
+                continue;
+            }
             return true;
         }
         cur = p.parent();
