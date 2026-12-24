@@ -1,0 +1,142 @@
+name: Release (macOS Apple Silicon)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.29.2)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release-macos:
+    runs-on: macos-14
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate release tag and version consistency
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_TAG: ${{ inputs.tag }}
+          REF_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            tag="$DISPATCH_TAG"
+          else
+            tag="$REF_TAG"
+          fi
+          if ! [[ "$tag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "Invalid release tag '$tag'; expected vX.Y.Z" >&2
+            exit 1
+          fi
+          version="${BASH_REMATCH[1]}"
+          pkg_ver="$(node -p "require('./gui/package.json').version")"
+          tauri_ver="$(node -p "require('./gui/src-tauri/tauri.conf.json').version")"
+          mac_ver="$(node -p "require('./gui/src-tauri/tauri.macos.conf.json').version ?? ''")"
+          cargo_ver="$(grep -m1 '^version = ' gui/src-tauri/Cargo.toml | sed -E 's/version = "([^"]+)"/\1/')"
+          if [ "$pkg_ver" != "$version" ] || [ "$tauri_ver" != "$version" ] || [ "$cargo_ver" != "$version" ] || { [ -n "$mac_ver" ] && [ "$mac_ver" != "$version" ]; }; then
+            echo "Version mismatch for tag ${tag}: package.json=${pkg_ver}, tauri.conf.json=${tauri_ver}, Cargo.toml=${cargo_ver}, tauri.macos.conf.json=${mac_ver}" >&2
+            exit 1
+          fi
+          echo "RELEASE_TAG=${tag}" >> "$GITHUB_ENV"
+          echo "RELEASE_VERSION=${version}" >> "$GITHUB_ENV"
+
+      - name: Validate updater signing secrets
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TAURI_SIGNING_PRIVATE_KEY}" ] || [ -z "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD}" ]; then
+            echo "TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD secrets must be configured." >&2
+            exit 1
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: gui/package-lock.json
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Install frontend dependencies
+        working-directory: gui
+        run: npm ci
+
+      - name: Run updater manifest tests and frontend build
+        working-directory: gui
+        run: |
+          npm run test:updater
+          npm run build
+
+      - name: Build signed macOS app, DMG, and updater artifacts
+        working-directory: gui
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npm run tauri:build:macos:stable
+
+      - name: Stage macOS release artifacts and generate latest.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          v="${RELEASE_VERSION}"
+          dmg_raw="gui/src-tauri/target/release/bundle/dmg/Poverello Coding Tools_${v}_aarch64.dmg"
+          tar_raw="gui/src-tauri/target/release/bundle/macos/Poverello Coding Tools.app.tar.gz"
+          sig_raw="${tar_raw}.sig"
+          if [ ! -f "$dmg_raw" ] || [ ! -f "$tar_raw" ] || [ ! -f "$sig_raw" ]; then
+            echo "Expected macOS release/updater artifacts missing:" >&2
+            ls -la gui/src-tauri/target/release/bundle/dmg/ gui/src-tauri/target/release/bundle/macos/ || true
+            exit 1
+          fi
+          mkdir -p release-staging
+          cp "$dmg_raw" "release-staging/Poverello-Coding-Tools_${v}_aarch64.dmg"
+          cp "$tar_raw" "release-staging/Poverello-Coding-Tools_${v}_aarch64.app.tar.gz"
+          cp "$sig_raw" "release-staging/Poverello-Coding-Tools_${v}_aarch64.app.tar.gz.sig"
+          mac_sha="$(shasum -a 256 "release-staging/Poverello-Coding-Tools_${v}_aarch64.app.tar.gz" | awk '{print $1}')"
+          mac_url="https://github.com/soheidon/poverello-coding-tools/releases/download/v${v}/Poverello-Coding-Tools_${v}_aarch64.app.tar.gz"
+          node gui/scripts/generate-updater-manifest.mjs \
+            --version "$v" \
+            --news NEWS.md \
+            --mac-installer "release-staging/Poverello-Coding-Tools_${v}_aarch64.app.tar.gz" \
+            --mac-signature "release-staging/Poverello-Coding-Tools_${v}_aarch64.app.tar.gz.sig" \
+            --mac-sha256 "$mac_sha" \
+            --mac-asset-url "$mac_url" \
+            --output release-staging/latest.json
+
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-release-artifacts
+          path: |
+            release-staging/Poverello-Coding-Tools_${{ env.RELEASE_VERSION }}_aarch64.dmg
+            release-staging/Poverello-Coding-Tools_${{ env.RELEASE_VERSION }}_aarch64.app.tar.gz
+            release-staging/Poverello-Coding-Tools_${{ env.RELEASE_VERSION }}_aarch64.app.tar.gz.sig
+            release-staging/latest.json
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: Poverello Coding Tools ${{ env.RELEASE_TAG }} (macOS Apple Silicon)
+          generate_release_notes: true
+          files: |
+            release-staging/Poverello-Coding-Tools_${{ env.RELEASE_VERSION }}_aarch64.dmg
+            release-staging/Poverello-Coding-Tools_${{ env.RELEASE_VERSION }}_aarch64.app.tar.gz
+            release-staging/Poverello-Coding-Tools_${{ env.RELEASE_VERSION }}_aarch64.app.tar.gz.sig
+            release-staging/latest.json

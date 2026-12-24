@@ -88,3 +88,42 @@ test("extracts only the selected version's NEWS section", () => {
   assert.equal(extractReleaseNotes(news, "0.27.0"), "First release note.");
   assert.equal(extractReleaseNotes(news, "0.28.0"), null);
 });
+
+test("creates a macOS-only stable manifest for darwin-aarch64", () => {
+  const macBytes = Buffer.from("fixture macos app tar gz payload");
+  const macSha = createHash("sha256").update(macBytes).digest("hex");
+  const macUrl = "https://github.com/soheidon/poverello-coding-tools/releases/download/v0.29.2/Poverello-Coding-Tools_0.29.2_aarch64.app.tar.gz";
+  const manifest = createManifest({
+    version: "0.29.2",
+    notes: "macOS Apple Silicon release",
+    macInstallerBytes: macBytes,
+    macSignature: valid.signature,
+    macExpectedSha256: macSha,
+    macAssetUrl: macUrl,
+  });
+  assert.deepEqual(Object.keys(manifest.platforms), ["darwin-aarch64"]);
+  assert.equal(manifest.platforms["darwin-aarch64"].url, macUrl);
+  assert.equal(Buffer.from(manifest.platforms["darwin-aarch64"].signature, "base64").toString("utf8"), valid.signature);
+  assert.throws(() => createManifest({
+    version: "0.29.2",
+    notes: "bad url",
+    macInstallerBytes: macBytes,
+    macSignature: valid.signature,
+    macExpectedSha256: macSha,
+    macAssetUrl: "https://github.com/soheidon/poverello-coding-tools/releases/download/v0.29.2/wrong.dmg",
+  }), /macOS asset URL/);
+});
+
+test("creates a multi-platform manifest with windows-x86_64 and darwin-aarch64", () => {
+  const macBytes = Buffer.from("fixture macos app tar gz payload");
+  const macSha = createHash("sha256").update(macBytes).digest("hex");
+  const macUrl = "https://github.com/soheidon/poverello-coding-tools/releases/download/v0.27.0/Poverello-Coding-Tools_0.27.0_aarch64.app.tar.gz";
+  const manifest = createManifest({
+    ...valid,
+    macInstallerBytes: macBytes,
+    macSignature: valid.signature,
+    macExpectedSha256: macSha,
+    macAssetUrl: macUrl,
+  });
+  assert.deepEqual(Object.keys(manifest.platforms).sort(), ["darwin-aarch64", "windows-x86_64"]);
+});

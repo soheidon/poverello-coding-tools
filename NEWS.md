@@ -1,3 +1,12 @@
+## v0.29.2 — 2026-12-24
+
+### macOS Apple Silicon Support (macOS-only Release)
+- Adds initial Apple Silicon (`aarch64-apple-darwin`) build and packaging support via `gui/src-tauri/tauri.macos.conf.json` (`app` and `dmg` bundles, macOS 14.0+, `createUpdaterArtifacts: true`, overlay title bar, Win32 `koffi` resources excluded).
+- Moves `tauri-plugin-updater` to shared dependencies and adds non-Windows `rfd` dependency support in `gui/src-tauri/Cargo.toml`, with macOS-specific guards and UI adjustments across `lib.rs`, `paths.rs`, `cli_tools/`, `process_runner.rs`, `TitleBar.tsx`, and related components.
+- Adds cross-platform Python Codex review dispatcher and CAS helper scripts (`codex_review_dispatcher.py` across the three Codex workflow skills, `plan_cas_helper.py`, and `scripts/test_macos_codex_scripts.py`).
+- Adds `.github/workflows/ci-macos.yml` for macOS CI verification and `.github/workflows/release.yml` for signed macOS Apple Silicon release/updater artifact publishing (`darwin-aarch64`).
+- Note: No Windows installer is published for `v0.29.2`; Windows remains unchanged from `v0.29.1`. Apple Developer signing/notarization is not configured, so macOS Gatekeeper may require allowing the app on first launch.
+
 ## v0.29.1 — 2026-12-23
 
 ### Codex Autocode Schema v6 & Parity Fixes
