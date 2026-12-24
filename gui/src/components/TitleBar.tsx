@@ -116,21 +116,23 @@ export default function TitleBar({
   return (
     <div className="custom-titlebar">
       {/* 1. App Branding & Workspace Index Tabs */}
-      <div className="titlebar-left" style={macOS ? { paddingLeft: 72 } : undefined}>
-        <div
-          className="titlebar-brand"
-          data-tauri-drag-region
-          onMouseDown={handleBrandMouseDown}
-        >
-          <img
-            src="/app-icon.png"
-            alt="App Icon"
-            className="titlebar-icon"
-          />
-          <span className="titlebar-title" data-tauri-drag-region>
-            {title}
-          </span>
-        </div>
+      <div className="titlebar-left" style={macOS ? { paddingLeft: 90 } : undefined}>
+        {!macOS && (
+          <div
+            className="titlebar-brand"
+            data-tauri-drag-region
+            onMouseDown={handleBrandMouseDown}
+          >
+            <img
+              src="/app-icon.png"
+              alt="App Icon"
+              className="titlebar-icon"
+            />
+            <span className="titlebar-title" data-tauri-drag-region>
+              {title}
+            </span>
+          </div>
+        )}
 
         {onTabChange && (
           <div className="titlebar-tabs">
@@ -178,7 +180,7 @@ export default function TitleBar({
               {t("header.settings")}
             </button>
 
-            <span className="version-info titlebar-version">v{version}</span>
+            {!macOS && <span className="version-info titlebar-version">v{version}</span>}
           </div>
         )}
       </div>
@@ -190,8 +192,31 @@ export default function TitleBar({
         onDoubleClick={handleDoubleClick}
       />
 
-      {/* 4. Window Controls Region (Strictly NO drag-region; native traffic lights on macOS) */}
-      {!macOS && (
+      {/* 4. Window Controls Region (Strictly NO drag-region; right-aligned brand+version on macOS) */}
+      {macOS ? (
+        <div
+          className="titlebar-brand"
+          data-tauri-drag-region
+          onMouseDown={handleBrandMouseDown}
+          style={{ paddingRight: 16, gap: 8, flexShrink: 0, display: "flex", alignItems: "center" }}
+        >
+          <img
+            src="/app-icon.png"
+            alt="App Icon"
+            className="titlebar-icon"
+          />
+          <span className="titlebar-title" data-tauri-drag-region>
+            {title}
+          </span>
+          <span
+            className="version-info titlebar-version"
+            data-tauri-drag-region
+            style={{ marginBottom: 6, lineHeight: 1, padding: "0 2px" }}
+          >
+            v{version}
+          </span>
+        </div>
+      ) : (
       <div className="titlebar-controls">
         <button
           type="button"

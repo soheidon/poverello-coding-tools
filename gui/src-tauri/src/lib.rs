@@ -55,7 +55,7 @@ fn updater_public_key() -> Option<&'static str> {
     let channel = option_env!("ANTHRO_BRIDGE_CHANNEL").unwrap_or("dev");
     let build_mode = updater_build_mode(channel);
     resolve_updater_public_key(
-        cfg!(windows),
+        cfg!(any(windows, target_os = "macos")),
         channel,
         build_mode,
         option_env!("PCT_UPDATER_PUBLIC_KEY"),
@@ -13061,7 +13061,7 @@ pub fn run() {
     }
 
     let builder = tauri::Builder::default();
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let builder = match updater_public_key() {
         Some(public_key) => builder.plugin(
             tauri_plugin_updater::Builder::new()
