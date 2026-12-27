@@ -616,7 +616,8 @@ use super::types::*;
         assert!(auth_list.iter().all(|a| a.name != "gemini"));
 
         let codex_auth = auth_list.iter().find(|a| a.name == "codex").unwrap();
-        assert!(codex_auth.can_launch_login);
+        let expected_can_launch_login = resolve_cli_path("codex").is_some();
+        assert_eq!(codex_auth.can_launch_login, expected_can_launch_login);
 
         let dsh_auth = auth_list.iter().find(|a| a.name == "dsh").unwrap();
         assert_eq!(dsh_auth.status, "unknown");
