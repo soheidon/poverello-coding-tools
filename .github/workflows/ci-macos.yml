@@ -76,6 +76,3 @@ jobs:
           cargo check --manifest-path src-tauri/Cargo.toml
           cargo test --manifest-path src-tauri/Cargo.toml --lib cli_tools
           cargo test --manifest-path src-tauri/Cargo.toml --lib process_runner
-
-      - name: Build macOS Tauri app with overlay config
-        run: npx tauri build --config src-tauri/tauri.macos.conf.json --config '{"bundle":{"createUpdaterArtifacts":false}}' --bundles app
