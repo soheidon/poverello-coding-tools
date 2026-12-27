@@ -1,9 +1,8 @@
 name: Release (macOS Apple Silicon)
 
+# Automatic tag-push builds are intentionally disabled.
+# macOS installers are built locally on a Mac; keep workflow_dispatch only for explicit manual runs.
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
     inputs:
       tag:

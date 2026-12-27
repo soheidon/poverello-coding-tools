@@ -1516,6 +1516,7 @@ export const translations: TranslationMap = {
   "planManager.permissionToggle.hookConflictDetected": "承認要求との競合：あり",
   "planManager.permissionToggle.hookConflictUnverified": "承認要求との競合：未検証（未知のHook）",
   "planManager.permissionToggle.hookDetectedPlugin": "検出されたプラグイン",
+  "planManager.permissionToggle.dismissHookBanner": "一時的に取り除く",
   "planManager.permissionToggle.hookConflictBanner": "承認要求を発生させるHookが検出されています（設定自体はTurboと独立して保持されます）。無断無効化は行わないため、必要に応じてAntigravityの Customizations > Installed から確認してください。",
   "planManager.permissionToggle.hookUnverifiedBanner": "静的検証できない未知の PreToolUse Hook が検出されています。承認要求が継続する場合は Antigravity の Hook / プラグイン設定を確認してください。",
   "planManager.permissionToggle.clickToOn": "クリックして自動承認モードに切り替え",

@@ -193,6 +193,7 @@ export default function PlanFileManagerCard({
   const [error, setError] = useState<string | null>(null);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [permissionModes, setPermissionModes] = useState<AntigravityPermissionModesSnapshot | null>(null);
+  const [dismissedHookConflictSig, setDismissedHookConflictSig] = useState<string | null>(null);
   const [busyPermissionSlots, setBusyPermissionSlots] = useState<Record<string, boolean>>({});
   const [pendingTargetMode, setPendingTargetMode] = useState<Record<string, boolean>>({});
   const [permissionToast, setPermissionToast] = useState<{
@@ -1511,15 +1512,23 @@ export default function PlanFileManagerCard({
       {surface === "antigravity" && permissionModes?.hook_conflict && permissionModes.hook_conflict.status !== "none" && (() => {
         const hc = permissionModes.hook_conflict!;
         const isConflict = hc.status === "conflict_detected";
-        const detectedLabels = hc.conflicts
+        const detectedLabelsList = hc.conflicts
           .map((c) => c.plugin_name ? (c.version ? `${c.plugin_name} v${c.version}` : c.plugin_name) : c.source_kind)
-          .filter((v, idx, arr) => arr.indexOf(v) === idx)
-          .join(", ");
+          .filter((v, idx, arr) => arr.indexOf(v) === idx);
+        const detectedLabels = detectedLabelsList.join(", ");
+        const conflictSig = `${hc.status}:${[...detectedLabelsList].sort().join("|")}`;
+        if (dismissedHookConflictSig === conflictSig) {
+          return null;
+        }
         return (
           <div
             role="alert"
             data-testid="antigravity-hook-conflict-banner"
             style={{
+              display: "flex",
+              alignItems: "flex-start",
+              justifyContent: "space-between",
+              gap: 12,
               padding: "6px 10px",
               marginBottom: 8,
               borderRadius: 6,
@@ -1530,17 +1539,38 @@ export default function PlanFileManagerCard({
             }}
           >
             <div>
-              {isConflict
-                ? t("planManager.permissionToggle.hookConflictBanner") ||
-                  "承認要求を発生させるHookが検出されています。"
-                : t("planManager.permissionToggle.hookUnverifiedBanner") ||
-                  "静的検証できない未知の PreToolUse Hook が検出されています。"}
-            </div>
-            {detectedLabels && (
-              <div style={{ marginTop: 2, fontWeight: 600 }}>
-                {`${t("planManager.permissionToggle.hookDetectedPlugin") || "検出されたプラグイン"}：${detectedLabels}`}
+              <div>
+                {isConflict
+                  ? t("planManager.permissionToggle.hookConflictBanner") ||
+                    "承認要求を発生させるHookが検出されています。"
+                  : t("planManager.permissionToggle.hookUnverifiedBanner") ||
+                    "静的検証できない未知の PreToolUse Hook が検出されています。"}
               </div>
-            )}
+              {detectedLabels && (
+                <div style={{ marginTop: 2, fontWeight: 600 }}>
+                  {`${t("planManager.permissionToggle.hookDetectedPlugin") || "検出されたプラグイン"}：${detectedLabels}`}
+                </div>
+              )}
+            </div>
+            <button
+              type="button"
+              data-testid="dismiss-hook-conflict-btn"
+              onClick={() => setDismissedHookConflictSig(conflictSig)}
+              style={{
+                flexShrink: 0,
+                padding: "3px 10px",
+                borderRadius: 5,
+                fontSize: 11,
+                fontWeight: 600,
+                cursor: "pointer",
+                backgroundColor: "#ffffff",
+                color: isConflict ? "#9a3412" : "#854d0e",
+                border: isConflict ? "1px solid #fdba74" : "1px solid #fde047",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {t("planManager.permissionToggle.dismissHookBanner") || "一時的に取り除く"}
+            </button>
           </div>
         );
       })()}

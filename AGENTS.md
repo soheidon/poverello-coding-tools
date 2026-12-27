@@ -45,7 +45,14 @@
   implementation. If a plan's assumption fails, capture the evidence and revise
   the smallest affected part instead of restarting the entire plan.
 
-## Release signing keys
+## Release builds and signing keys
+
+- Do NOT build or publish installers, app bundles, DMGs, or release artifacts on GitHub Actions / GitHub-hosted runners.
+- Always build installers **locally on the target OS**:
+  - **macOS**: build locally on a real Mac (Antigravity / Codex on macOS).
+  - **Windows**: build locally on Windows (Antigravity / Codex on Windows).
+- Merge both locally built platforms into a single `latest.json` before uploading to GitHub Releases.
+- Do not enable automatic `push: tags` triggers in `.github/workflows/release.yml` that build or overwrite `latest.json` on GitHub.
 
 - Local production Updater signing keys are stored in `.GitHubReleases/` at the
   repository root (ignored via `.gitignore`; never commit or upload these files).

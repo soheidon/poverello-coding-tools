@@ -1513,6 +1513,7 @@ export const translations = {
   "planManager.permissionToggle.hookConflictDetected": "Approval conflict: Detected",
   "planManager.permissionToggle.hookConflictUnverified": "Approval conflict: Unverified (unknown Hook)",
   "planManager.permissionToggle.hookDetectedPlugin": "Detected plugin",
+  "planManager.permissionToggle.dismissHookBanner": "Temporarily dismiss",
   "planManager.permissionToggle.hookConflictBanner": "A Hook that triggers approval prompts was detected (permission mode remains independent). Poverello does not disable it automatically; review it under Antigravity Customizations > Installed if needed.",
   "planManager.permissionToggle.hookUnverifiedBanner": "An unknown broad PreToolUse Hook was detected and could not be statically verified. Check Antigravity Hook / plugin settings if prompts continue.",
   "planManager.permissionToggle.clickToOn": "Click to switch to Auto-Approve Mode",

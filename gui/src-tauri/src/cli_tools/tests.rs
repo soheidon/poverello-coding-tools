@@ -4422,3 +4422,52 @@ Node.js (LTS)    OpenJS.NodeJS.LTS  24.17.0 winget
         assert!(warning.contains("[REDACTED_SECRET]"));
         assert_eq!(effective_dsh_api_key_env_var(), "CUSTOM_DSH_KEY");
     }
+
+    #[test]
+    fn test_collect_unix_search_path_dirs_prefers_existing_and_appends_homebrew_and_nvm_desc() {
+        let dir = tempfile::tempdir().unwrap();
+        let existing_dir = dir.path().join("existing-bin");
+        let brew_root = dir.path().join("homebrew");
+        let brew_bin = brew_root.join("bin");
+        let brew_node20 = brew_root.join("opt").join("node@20").join("bin");
+        let brew_node24 = brew_root.join("opt").join("node@24").join("bin");
+        let home = dir.path().join("home");
+        let local_bin = home.join(".local").join("bin");
+        let nvm_v20 = home.join(".nvm").join("versions").join("node").join("v20.11.0").join("bin");
+        let nvm_v24 = home.join(".nvm").join("versions").join("node").join("v24.2.0").join("bin");
+
+        for p in [
+            &existing_dir,
+            &brew_bin,
+            &brew_node20,
+            &brew_node24,
+            &local_bin,
+            &nvm_v20,
+            &nvm_v24,
+        ] {
+            std::fs::create_dir_all(p).unwrap();
+        }
+
+        let existing_path = std::env::join_paths([&existing_dir, &brew_bin]).unwrap();
+        let resolved = collect_unix_search_path_dirs(
+            Some(existing_path.as_os_str()),
+            Some(&home),
+            &[brew_root],
+        );
+
+        // Existing PATH entries keep top precedence and are deduplicated
+        assert_eq!(resolved[0], existing_dir);
+        assert_eq!(resolved[1], brew_bin);
+        assert_eq!(resolved.iter().filter(|p| *p == &brew_bin).count(), 1);
+
+        // Versioned Homebrew node@* formulas are appended descending (node@24 before node@20)
+        let pos_24 = resolved.iter().position(|p| p == &brew_node24).unwrap();
+        let pos_20 = resolved.iter().position(|p| p == &brew_node20).unwrap();
+        assert!(pos_24 < pos_20);
+
+        // Home-relative dirs and nvm versions (descending) are included
+        assert!(resolved.contains(&local_bin));
+        let nvm_pos_24 = resolved.iter().position(|p| p == &nvm_v24).unwrap();
+        let nvm_pos_20 = resolved.iter().position(|p| p == &nvm_v20).unwrap();
+        assert!(nvm_pos_24 < nvm_pos_20);
+    }
