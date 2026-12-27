@@ -404,7 +404,10 @@ pub(super) fn spawn_antigravity_cli_auth_with_plan(plan: AntigravityCliAuthLaunc
             .arg("-e")
             .arg(&script)
             .status()
-            .map_err(|e| format!("Failed to open Terminal.app for Antigravity CLI: {e}"))?;
+            .map_err(|e| {
+                let _ = std::fs::remove_dir_all(&plan.working_dir);
+                format!("Failed to open Terminal.app for Antigravity CLI: {e}")
+            })?;
         if !status.success() {
             let _ = std::fs::remove_dir_all(&plan.working_dir);
             return Err(format!(

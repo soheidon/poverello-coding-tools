@@ -1625,6 +1625,13 @@ use super::types::*;
         // 5. Spawn failure immediately cleans up working_dir
         let failed_dir = plan.working_dir.clone();
         let spawn_err = spawn_antigravity_cli_auth_with_plan(plan).unwrap_err();
+        #[cfg(target_os = "macos")]
+        assert!(
+            spawn_err.contains("Failed to open Terminal.app")
+                || spawn_err.contains("Failed to launch"),
+            "unexpected macOS spawn error: {spawn_err}"
+        );
+        #[cfg(not(target_os = "macos"))]
         assert!(spawn_err.contains("Failed to launch"));
         assert!(!failed_dir.exists());
 
