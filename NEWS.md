@@ -1,3 +1,10 @@
+## v0.29.3 — 2026-12-28
+
+### Antigravity Permission Resolution & Target Pinning
+- Resolves multi-root Antigravity project config ambiguity by preferring the single config where the target workspace is the primary folder (the first resolvable folder URI in `projectResources.resources`, skipping non-folder entries). Preserves single-root priority and fails closed with candidate names and actionable guidance when multiple configs share the same primary folder or none use the workspace as primary.
+- Pins enabled workspaces to their saved `antigravity_project_file` and `antigravity_project_id` across re-enables and Autocode verification, failing closed without modifying other configs if the pinned file is missing, its ID changes, or it no longer contains the workspace.
+- Fails closed without modifying configs or the store when enabled plan permission records exist for a workspace whose saved workspace state is missing.
+
 ## v0.29.2 — 2026-12-24
 
 ### macOS Apple Silicon Support (macOS-only Release)

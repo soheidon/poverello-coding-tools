@@ -367,34 +367,119 @@ struct ResolvedAntigravityProject {
     file_path: PathBuf,
     raw_bytes: Vec<u8>,
     json: serde_json::Value,
+    primary_folder_key: Option<String>,
 }
 
-fn extract_project_folder_keys(project_json: &serde_json::Value) -> std::collections::BTreeSet<String> {
+#[derive(Debug)]
+struct ProjectFolders {
+    keys: std::collections::BTreeSet<String>,
+    primary_key: Option<String>,
+}
+
+fn project_id_from_json(project_json: &serde_json::Value, path: &Path) -> String {
+    project_json
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            path.file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default()
+                .to_string()
+        })
+}
+
+fn extract_project_folders(project_json: &serde_json::Value) -> ProjectFolders {
     let mut keys = std::collections::BTreeSet::new();
+    let mut primary_key = None;
     let Some(resources) = project_json
         .get("projectResources")
         .and_then(|v| v.get("resources"))
         .and_then(|v| v.as_array())
     else {
-        return keys;
+        return ProjectFolders { keys, primary_key };
     };
     for res in resources {
-        if let Some(uri) = res.get("folderUri").and_then(|v| v.as_str()) {
-            if let Some(k) = file_uri_to_repo_key(uri) {
-                keys.insert(k);
+        if let Some(k) = res
+            .get("folderUri")
+            .and_then(|v| v.as_str())
+            .and_then(file_uri_to_repo_key)
+        {
+            if primary_key.is_none() {
+                primary_key = Some(k.clone());
             }
+            keys.insert(k);
         }
-        if let Some(uri) = res
+        if let Some(k) = res
             .get("gitFolder")
             .and_then(|v| v.get("folderUri"))
             .and_then(|v| v.as_str())
+            .and_then(file_uri_to_repo_key)
         {
-            if let Some(k) = file_uri_to_repo_key(uri) {
-                keys.insert(k);
+            if primary_key.is_none() {
+                primary_key = Some(k.clone());
             }
+            keys.insert(k);
         }
     }
-    keys
+    ProjectFolders { keys, primary_key }
+}
+
+fn workspace_has_enabled_plan(store: &AntigravityPermissionModesStore, ws_key: &str) -> bool {
+    store.plans.values().any(|rec| {
+        rec.auto_approve && crate::project_registry::normalize_repo_key(&rec.repo_root) == ws_key
+    })
+}
+
+fn load_pinned_antigravity_project(
+    existing_ws: &WorkspacePermissionState,
+    repo_root: &str,
+) -> Result<ResolvedAntigravityProject, String> {
+    let proj_path = PathBuf::from(&existing_ws.antigravity_project_file);
+    if !proj_path.is_file() {
+        return Err(format!(
+            "Pinned Antigravity project config '{}' for workspace '{}' was not found; aborting without modifying another project config. Turn Turbo off to clear stale state, then re-enable.",
+            proj_path.display(),
+            repo_root
+        ));
+    }
+    let raw_bytes = std::fs::read(&proj_path).map_err(|e| {
+        format!(
+            "Failed to read pinned Antigravity project config '{}': {e}",
+            proj_path.display()
+        )
+    })?;
+    let json: serde_json::Value = serde_json::from_slice(&raw_bytes).map_err(|e| {
+        format!(
+            "Invalid pinned Antigravity project config '{}': {e}",
+            proj_path.display()
+        )
+    })?;
+    let project_id = project_id_from_json(&json, &proj_path);
+    if project_id != existing_ws.antigravity_project_id {
+        return Err(format!(
+            "Pinned Antigravity project config '{}' project ID changed (expected '{}', found '{}'); aborting without modifying settings.",
+            proj_path.display(),
+            existing_ws.antigravity_project_id,
+            project_id
+        ));
+    }
+    let target_key = crate::project_registry::normalize_repo_key(repo_root);
+    let folders = extract_project_folders(&json);
+    if !folders.keys.contains(&target_key) {
+        return Err(format!(
+            "Pinned Antigravity project config '{}' no longer contains workspace '{}'; aborting without modifying settings.",
+            proj_path.display(),
+            repo_root
+        ));
+    }
+    Ok(ResolvedAntigravityProject {
+        project_id,
+        file_path: proj_path,
+        raw_bytes,
+        json,
+        primary_folder_key: folders.primary_key,
+    })
 }
 
 fn format_project_conflict_labels(matches: &[ResolvedAntigravityProject]) -> String {
@@ -460,25 +545,18 @@ fn resolve_antigravity_project_at(
         if json.get("sidecar").is_some() {
             continue;
         }
-        let folder_keys = extract_project_folder_keys(&json);
-        if folder_keys.contains(&target_key) {
-            let project_id = json
-                .get("id")
-                .and_then(|v| v.as_str())
-                .map(str::to_string)
-                .unwrap_or_else(|| {
-                    path.file_stem()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or_default()
-                        .to_string()
-                });
+        let folders = extract_project_folders(&json);
+        if folders.keys.contains(&target_key) {
+            let project_id = project_id_from_json(&json, &path);
+            let is_single_root = folders.keys.len() == 1;
             let resolved = ResolvedAntigravityProject {
                 project_id,
                 file_path: path,
                 raw_bytes,
                 json,
+                primary_folder_key: folders.primary_key,
             };
-            if folder_keys.len() == 1 {
+            if is_single_root {
                 exact_single_root.push(resolved);
             } else {
                 multi_root.push(resolved);
@@ -499,11 +577,34 @@ fn resolve_antigravity_project_at(
                 repo_root
             )),
             1 => Ok(multi_root.into_iter().next().unwrap()),
-            n => Err(format!(
-                "Multiple ({n}) multi-root Antigravity project configs matched workspace '{}' [{}]; aborting without modifying settings.",
-                repo_root,
-                format_project_conflict_labels(&multi_root)
-            )),
+            n => {
+                let primary_match_count = multi_root
+                    .iter()
+                    .filter(|m| m.primary_folder_key.as_deref() == Some(target_key.as_str()))
+                    .count();
+                if primary_match_count == 1 {
+                    Ok(multi_root
+                        .into_iter()
+                        .find(|m| m.primary_folder_key.as_deref() == Some(target_key.as_str()))
+                        .unwrap())
+                } else if primary_match_count > 1 {
+                    let primary_matches: Vec<ResolvedAntigravityProject> = multi_root
+                        .into_iter()
+                        .filter(|m| m.primary_folder_key.as_deref() == Some(target_key.as_str()))
+                        .collect();
+                    Err(format!(
+                        "Multiple ({primary_match_count}) multi-root Antigravity project configs matched workspace '{}' as primary folder [{}]; aborting without modifying settings. Open the workspace as a single-root project or keep only one project config with it as primary.",
+                        repo_root,
+                        format_project_conflict_labels(&primary_matches)
+                    ))
+                } else {
+                    Err(format!(
+                        "Multiple ({n}) multi-root Antigravity project configs matched workspace '{}' [{}], and none uses it as the primary folder; aborting without modifying settings. Make the workspace the primary folder in the intended project or remove duplicate multi-root configs in Antigravity.",
+                        repo_root,
+                        format_project_conflict_labels(&multi_root)
+                    ))
+                }
+            }
         },
     }
 }
@@ -1330,11 +1431,19 @@ pub fn set_plan_permission_mode_at(
     let now = now_unix();
 
     if enabled {
-        let mut resolved = resolve_antigravity_project_at(antigravity_config_dir, repo_root)?;
+        let existing_ws = store.workspaces.get(&ws_key).cloned();
+        let mut resolved = if let Some(ref ws) = existing_ws {
+            load_pinned_antigravity_project(ws, repo_root)?
+        } else if workspace_has_enabled_plan(&store, &ws_key) {
+            return Err(format!(
+                "Workspace '{}' has enabled plan permission record(s) but is missing saved workspace state; aborting without modifying settings.",
+                repo_root
+            ));
+        } else {
+            resolve_antigravity_project_at(antigravity_config_dir, repo_root)?
+        };
         validate_project_permission_schema(&resolved.json)?;
         check_conflicting_ask_rules(antigravity_config_dir, &resolved.json)?;
-
-        let existing_ws = store.workspaces.get(&ws_key).cloned();
         let original_snapshot = existing_ws
             .as_ref()
             .map(|w| w.original_snapshot.clone())
@@ -1498,11 +1607,18 @@ pub fn verify_and_ensure_for_plan_at(
     }
 
     let ws_key = crate::project_registry::normalize_repo_key(repo_root);
-    let mut resolved = resolve_antigravity_project_at(antigravity_config_dir, repo_root)?;
+    let existing_ws = store.workspaces.get(&ws_key).cloned();
+    let mut resolved = match existing_ws.as_ref() {
+        Some(ws) => load_pinned_antigravity_project(ws, repo_root)?,
+        None => {
+            return Err(format!(
+                "Workspace '{}' has an enabled plan permission record but is missing saved workspace state; aborting without modifying settings.",
+                repo_root
+            ));
+        }
+    };
     validate_project_permission_schema(&resolved.json)?;
     check_conflicting_ask_rules(antigravity_config_dir, &resolved.json)?;
-
-    let existing_ws = store.workspaces.get(&ws_key).cloned();
     let original_snapshot = existing_ws
         .as_ref()
         .map(|w| w.original_snapshot.clone())
@@ -2216,5 +2332,380 @@ mod tests {
         assert!(err.contains("Multiple (2) multi-root"));
         assert!(err.contains("ASR-Composer (multi-1.json)"));
         assert!(err.contains("ASR-Workspace-2 (multi-2.json)"));
+    }
+
+    #[test]
+    fn resolves_unique_primary_multi_root_and_skips_non_folder_entries() {
+        let (_dir, _store, _locks, agy_cfg, projects_dir) = setup_mock_env();
+        let repo = r"C:\Users\Sohei\dev\poverello-coding-tools";
+
+        // Reversed multi-root pair matching the real-world layout
+        write_project_json(
+            &projects_dir,
+            "asr.json",
+            serde_json::json!({
+                "id": "asr-proj",
+                "name": "ASR-Composer",
+                "projectResources": {
+                    "resources": [
+                        { "gitFolder": { "folderUri": "file:///c%3A/Users/Sohei/dev/ASR-Composer" } },
+                        { "gitFolder": { "folderUri": "file:///c%3A/Users/Sohei/dev/poverello-coding-tools" } }
+                    ]
+                }
+            }),
+        );
+        write_project_json(
+            &projects_dir,
+            "pov.json",
+            serde_json::json!({
+                "id": "pov-proj",
+                "name": "poverello-coding-tools",
+                "projectResources": {
+                    "resources": [
+                        { "someOtherResource": { "url": "https://example.com" } },
+                        { "folderUri": "not-a-valid-file-uri" },
+                        { "gitFolder": { "folderUri": "file:///c%3A/Users/Sohei/dev/poverello-coding-tools" } },
+                        { "gitFolder": { "folderUri": "file:///c%3A/Users/Sohei/dev/ASR-Composer" } }
+                    ]
+                }
+            }),
+        );
+
+        let resolved = resolve_antigravity_project_at(&agy_cfg, repo).unwrap();
+        assert_eq!(resolved.project_id, "pov-proj");
+
+        // Adding a single-root config still wins over multi-root configs
+        write_project_json(
+            &projects_dir,
+            "single.json",
+            serde_json::json!({
+                "id": "single-pov",
+                "name": "poverello-single",
+                "projectResources": {
+                    "resources": [
+                        { "folderUri": "file:///c%3A/Users/Sohei/dev/poverello-coding-tools" }
+                    ]
+                }
+            }),
+        );
+        let single = resolve_antigravity_project_at(&agy_cfg, repo).unwrap();
+        assert_eq!(single.project_id, "single-pov");
+    }
+
+    #[test]
+    fn rejects_multiple_multi_root_when_target_is_only_secondary() {
+        let (_dir, _store, _locks, agy_cfg, projects_dir) = setup_mock_env();
+        let repo = r"C:\Users\Sohei\dev\shared-lib";
+
+        write_project_json(
+            &projects_dir,
+            "app-a.json",
+            serde_json::json!({
+                "id": "app-a",
+                "name": "AppA",
+                "projectResources": {
+                    "resources": [
+                        { "gitFolder": { "folderUri": "file:///c%3A/Users/Sohei/dev/AppA" } },
+                        { "gitFolder": { "folderUri": "file:///c%3A/Users/Sohei/dev/shared-lib" } }
+                    ]
+                }
+            }),
+        );
+        write_project_json(
+            &projects_dir,
+            "app-b.json",
+            serde_json::json!({
+                "id": "app-b",
+                "name": "AppB",
+                "projectResources": {
+                    "resources": [
+                        { "gitFolder": { "folderUri": "file:///c%3A/Users/Sohei/dev/AppB" } },
+                        { "gitFolder": { "folderUri": "file:///c%3A/Users/Sohei/dev/shared-lib" } }
+                    ]
+                }
+            }),
+        );
+
+        let err = resolve_antigravity_project_at(&agy_cfg, repo).unwrap_err();
+        assert!(err.contains("none uses it as the primary folder"));
+        assert!(err.contains("AppA (app-a.json)"));
+        assert!(err.contains("AppB (app-b.json)"));
+        assert!(err.contains("Make the workspace the primary folder"));
+    }
+
+    #[test]
+    fn pinned_target_stays_fixed_across_config_additions_and_removals() {
+        let (_dir, store_path, locks_dir, agy_cfg, projects_dir) = setup_mock_env();
+        let repo = r"C:\Users\Sohei\dev\poverello-coding-tools";
+        let pov_path = write_project_json(
+            &projects_dir,
+            "pov.json",
+            serde_json::json!({
+                "id": "pov-proj",
+                "name": "poverello-coding-tools",
+                "projectResources": {
+                    "resources": [
+                        { "gitFolder": { "folderUri": "file:///c%3A/Users/Sohei/dev/poverello-coding-tools" } },
+                        { "gitFolder": { "folderUri": "file:///c%3A/Users/Sohei/dev/ASR-Composer" } }
+                    ]
+                },
+                "settings": {}
+            }),
+        );
+
+        set_plan_permission_mode_at(
+            &store_path,
+            &locks_dir,
+            &agy_cfg,
+            repo,
+            ".plan/v0.29.3.md",
+            None,
+            true,
+        )
+        .unwrap();
+
+        // Later add another single-root config: verify must stay pinned to pov.json
+        let other_path = write_project_json(
+            &projects_dir,
+            "other-single.json",
+            serde_json::json!({
+                "id": "other-single",
+                "name": "other-single",
+                "projectResources": {
+                    "resources": [
+                        { "folderUri": "file:///c%3A/Users/Sohei/dev/poverello-coding-tools" }
+                    ]
+                },
+                "settings": {}
+            }),
+        );
+        let other_before = std::fs::read(&other_path).unwrap();
+
+        let check = verify_and_ensure_for_plan_at(
+            &store_path,
+            &locks_dir,
+            &agy_cfg,
+            repo,
+            ".plan/v0.29.3.md",
+        )
+        .unwrap();
+        assert_eq!(check.mode, "auto_approve");
+        assert_eq!(std::fs::read(&other_path).unwrap(), other_before);
+
+        // Remove the other config; OFF restores pov.json cleanly
+        std::fs::remove_file(&other_path).unwrap();
+        let off = set_plan_permission_mode_at(
+            &store_path,
+            &locks_dir,
+            &agy_cfg,
+            repo,
+            ".plan/v0.29.3.md",
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(!off.enabled);
+        let pov_after: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&pov_path).unwrap()).unwrap();
+        assert!(pov_after["settings"].get("permissionPreset").is_none());
+    }
+
+    #[test]
+    fn pinned_target_fails_closed_when_deleted_or_mutated_and_off_cleans_up_deleted() {
+        let (_dir, store_path, locks_dir, agy_cfg, projects_dir) = setup_mock_env();
+        let repo = r"C:\Users\Sohei\dev\poverello-coding-tools";
+        let pov_path = write_project_json(
+            &projects_dir,
+            "pov.json",
+            serde_json::json!({
+                "id": "pov-proj",
+                "projectResources": {
+                    "resources": [
+                        { "folderUri": "file:///c%3A/Users/Sohei/dev/poverello-coding-tools" }
+                    ]
+                },
+                "settings": {}
+            }),
+        );
+        let fallback_path = write_project_json(
+            &projects_dir,
+            "fallback.json",
+            serde_json::json!({
+                "id": "fallback-proj",
+                "projectResources": {
+                    "resources": [
+                        { "folderUri": "file:///c%3A/Users/Sohei/dev/poverello-coding-tools" },
+                        { "folderUri": "file:///c%3A/Users/Sohei/dev/ASR-Composer" }
+                    ]
+                },
+                "settings": {}
+            }),
+        );
+        let fallback_before = std::fs::read(&fallback_path).unwrap();
+
+        set_plan_permission_mode_at(
+            &store_path,
+            &locks_dir,
+            &agy_cfg,
+            repo,
+            ".plan/v0.29.3.md",
+            None,
+            true,
+        )
+        .unwrap();
+
+        // Case 1: project ID changed -> fail closed without touching fallback
+        write_project_json(
+            &projects_dir,
+            "pov.json",
+            serde_json::json!({
+                "id": "different-id",
+                "projectResources": {
+                    "resources": [
+                        { "folderUri": "file:///c%3A/Users/Sohei/dev/poverello-coding-tools" }
+                    ]
+                },
+                "settings": {}
+            }),
+        );
+        let id_err = verify_and_ensure_for_plan_at(
+            &store_path,
+            &locks_dir,
+            &agy_cfg,
+            repo,
+            ".plan/v0.29.3.md",
+        )
+        .unwrap_err();
+        assert!(id_err.contains("project ID changed"));
+        assert_eq!(std::fs::read(&fallback_path).unwrap(), fallback_before);
+
+        // Case 2: workspace removed from pinned config -> fail closed without touching fallback
+        write_project_json(
+            &projects_dir,
+            "pov.json",
+            serde_json::json!({
+                "id": "pov-proj",
+                "projectResources": {
+                    "resources": [
+                        { "folderUri": "file:///c%3A/Users/Sohei/dev/unrelated" }
+                    ]
+                },
+                "settings": {}
+            }),
+        );
+        let member_err = verify_and_ensure_for_plan_at(
+            &store_path,
+            &locks_dir,
+            &agy_cfg,
+            repo,
+            ".plan/v0.29.3.md",
+        )
+        .unwrap_err();
+        assert!(member_err.contains("no longer contains workspace"));
+        assert_eq!(std::fs::read(&fallback_path).unwrap(), fallback_before);
+
+        // Case 3: pinned config deleted -> verify fails closed; OFF cleans up with warning
+        std::fs::remove_file(&pov_path).unwrap();
+        let del_err = verify_and_ensure_for_plan_at(
+            &store_path,
+            &locks_dir,
+            &agy_cfg,
+            repo,
+            ".plan/v0.29.3.md",
+        )
+        .unwrap_err();
+        assert!(del_err.contains("was not found"));
+        assert_eq!(std::fs::read(&fallback_path).unwrap(), fallback_before);
+
+        let off = set_plan_permission_mode_at(
+            &store_path,
+            &locks_dir,
+            &agy_cfg,
+            repo,
+            ".plan/v0.29.3.md",
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(!off.enabled);
+        assert!(off.warning.as_deref().unwrap_or_default().contains("no longer exists"));
+    }
+
+    #[test]
+    fn fails_closed_when_enabled_plan_exists_without_workspace_state() {
+        let (_dir, store_path, locks_dir, agy_cfg, projects_dir) = setup_mock_env();
+        let repo = r"C:\Users\Sohei\dev\poverello-coding-tools";
+        let proj_path = write_project_json(
+            &projects_dir,
+            "pov.json",
+            serde_json::json!({
+                "id": "pov-proj",
+                "projectResources": {
+                    "resources": [
+                        { "folderUri": "file:///c%3A/Users/Sohei/dev/poverello-coding-tools" }
+                    ]
+                },
+                "settings": {}
+            }),
+        );
+        let proj_before = std::fs::read(&proj_path).unwrap();
+
+        // Seed corrupted store: enabled plan record without workspace state
+        let mut store = AntigravityPermissionModesStore::default();
+        store.plans.insert(
+            make_plan_permission_key(repo, ".plan/v0.29.3.md"),
+            PlanPermissionModeRecord {
+                project_id: None,
+                repo_root: repo.to_string(),
+                plan_path: ".plan/v0.29.3.md".to_string(),
+                auto_approve: true,
+                updated_unix: 1,
+            },
+        );
+        save_store_at(&store_path, &store).unwrap();
+        let store_before = std::fs::read(&store_path).unwrap();
+
+        // verify_and_ensure_for_plan_at fails closed
+        let verify_err = verify_and_ensure_for_plan_at(
+            &store_path,
+            &locks_dir,
+            &agy_cfg,
+            repo,
+            ".plan/v0.29.3.md",
+        )
+        .unwrap_err();
+        assert!(verify_err.contains("missing saved workspace state"));
+        assert_eq!(std::fs::read(&proj_path).unwrap(), proj_before);
+        assert_eq!(std::fs::read(&store_path).unwrap(), store_before);
+
+        // ON re-run for same plan fails closed
+        let rerun_err = set_plan_permission_mode_at(
+            &store_path,
+            &locks_dir,
+            &agy_cfg,
+            repo,
+            ".plan/v0.29.3.md",
+            None,
+            true,
+        )
+        .unwrap_err();
+        assert!(rerun_err.contains("missing saved workspace state"));
+        assert_eq!(std::fs::read(&proj_path).unwrap(), proj_before);
+        assert_eq!(std::fs::read(&store_path).unwrap(), store_before);
+
+        // ON for another plan in same workspace fails closed
+        let other_plan_err = set_plan_permission_mode_at(
+            &store_path,
+            &locks_dir,
+            &agy_cfg,
+            repo,
+            ".plan/other.md",
+            None,
+            true,
+        )
+        .unwrap_err();
+        assert!(other_plan_err.contains("missing saved workspace state"));
+        assert_eq!(std::fs::read(&proj_path).unwrap(), proj_before);
+        assert_eq!(std::fs::read(&store_path).unwrap(), store_before);
     }
 }
