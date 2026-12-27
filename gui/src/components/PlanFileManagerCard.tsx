@@ -193,7 +193,13 @@ export default function PlanFileManagerCard({
   const [error, setError] = useState<string | null>(null);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [permissionModes, setPermissionModes] = useState<AntigravityPermissionModesSnapshot | null>(null);
-  const [dismissedHookConflictSig, setDismissedHookConflictSig] = useState<string | null>(null);
+  const [dismissedHookConflictSig, setDismissedHookConflictSig] = useState<string | null>(() => {
+    try {
+      return window.localStorage.getItem("poverello.dismissedHookConflictSig");
+    } catch {
+      return null;
+    }
+  });
   const [busyPermissionSlots, setBusyPermissionSlots] = useState<Record<string, boolean>>({});
   const [pendingTargetMode, setPendingTargetMode] = useState<Record<string, boolean>>({});
   const [permissionToast, setPermissionToast] = useState<{
@@ -1555,7 +1561,14 @@ export default function PlanFileManagerCard({
             <button
               type="button"
               data-testid="dismiss-hook-conflict-btn"
-              onClick={() => setDismissedHookConflictSig(conflictSig)}
+              onClick={() => {
+                setDismissedHookConflictSig(conflictSig);
+                try {
+                  window.localStorage.setItem("poverello.dismissedHookConflictSig", conflictSig);
+                } catch {
+                  // ignore storage failures
+                }
+              }}
               style={{
                 flexShrink: 0,
                 padding: "3px 10px",

@@ -187,6 +187,41 @@ pub fn find_enclosing_repo_root(file_path: &Path) -> Result<PathBuf, String> {
     ))
 }
 
+/// Resolve the enclosing Git repository root for a plan file, or fall back to
+/// the workspace root (parent of an enclosing `.plan` directory, or the file's
+/// parent directory) when no `.git` directory/file is present.
+pub fn find_enclosing_repo_or_workspace_root(file_path: &Path) -> Result<PathBuf, String> {
+    if let Ok(repo_root) = find_enclosing_repo_root(file_path) {
+        return Ok(repo_root);
+    }
+
+    let parent = if file_path.is_file() {
+        file_path.parent().ok_or_else(|| {
+            format!("File '{}' has no parent directory", file_path.display())
+        })?
+    } else {
+        file_path
+    };
+
+    let mut current = parent;
+    loop {
+        if current.file_name().and_then(|n| n.to_str()) == Some(".plan") {
+            if let Some(workspace_root) = current.parent() {
+                if !workspace_root.as_os_str().is_empty() {
+                    return Ok(workspace_root.to_path_buf());
+                }
+            }
+            break;
+        }
+        match current.parent() {
+            Some(next) if next != current => current = next,
+            _ => break,
+        }
+    }
+
+    Ok(parent.to_path_buf())
+}
+
 pub fn validate_slot_id(slot_id: &str) -> Result<&str, String> {
     let trimmed = slot_id.trim();
     match trimmed {
@@ -1517,7 +1552,7 @@ pub fn advance_pinned_workflow_target(
     let canonical_plan = PathBuf::from(&updated_details.abs_path)
         .canonicalize()
         .map_err(|e| format!("Cannot canonicalize updated plan: {e}"))?;
-    let canonical_plan_repo = find_enclosing_repo_root(&canonical_plan)?;
+    let canonical_plan_repo = find_enclosing_repo_or_workspace_root(&canonical_plan)?;
     if canonical_plan_repo != repo_root {
         return Err(
             "Updated plan belongs to a different repository than the pinned workflow".to_string(),
@@ -4903,6 +4938,61 @@ Some description here...
         let non_repo_file = non_repo.path().join("outside.md");
         std::fs::write(&non_repo_file, "# Outside").unwrap();
         assert!(find_enclosing_repo_root(&non_repo_file).is_err());
+    }
+
+    #[test]
+    fn test_find_enclosing_repo_or_workspace_root_supports_non_git_folders() {
+        // 1. Git repository still resolves to the .git root
+        let git_temp = tempfile::tempdir().unwrap();
+        let repo = git_temp.path().join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(repo.join(".plan")).unwrap();
+        let git_plan = repo.join(".plan").join("plan.md");
+        std::fs::write(&git_plan, "# Git Plan").unwrap();
+        assert_eq!(
+            find_enclosing_repo_or_workspace_root(&git_plan)
+                .unwrap()
+                .canonicalize()
+                .unwrap(),
+            repo.canonicalize().unwrap()
+        );
+
+        // 2. Non-git folder with .plan/ resolves to parent of .plan
+        let non_git_temp = tempfile::tempdir().unwrap();
+        let workspace = non_git_temp.path().join("ws");
+        std::fs::create_dir_all(workspace.join(".plan").join("nested")).unwrap();
+        let ws_plan = workspace.join(".plan").join("v0.29.3.md");
+        std::fs::write(&ws_plan, "# WS Plan").unwrap();
+        assert_eq!(
+            find_enclosing_repo_or_workspace_root(&ws_plan)
+                .unwrap()
+                .canonicalize()
+                .unwrap(),
+            workspace.canonicalize().unwrap()
+        );
+
+        let nested_plan = workspace.join(".plan").join("nested").join("deep.md");
+        std::fs::write(&nested_plan, "# Nested").unwrap();
+        assert_eq!(
+            find_enclosing_repo_or_workspace_root(&nested_plan)
+                .unwrap()
+                .canonicalize()
+                .unwrap(),
+            workspace.canonicalize().unwrap()
+        );
+
+        // 3. Non-git folder without .plan/ resolves to the file's parent directory
+        let plain_dir = non_git_temp.path().join("plain");
+        std::fs::create_dir_all(&plain_dir).unwrap();
+        let plain_plan = plain_dir.join("notes.md");
+        std::fs::write(&plain_plan, "# Plain").unwrap();
+        assert_eq!(
+            find_enclosing_repo_or_workspace_root(&plain_plan)
+                .unwrap()
+                .canonicalize()
+                .unwrap(),
+            plain_dir.canonicalize().unwrap()
+        );
     }
 
     #[test]

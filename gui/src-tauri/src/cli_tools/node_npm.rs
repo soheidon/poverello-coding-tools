@@ -115,6 +115,20 @@ fn effective_unix_path_env() -> Option<std::ffi::OsString> {
     std::env::join_paths(dirs).ok()
 }
 
+/// Augment the current process PATH on Unix/macOS at startup so GUI launches
+/// from Finder/Dock (which start with minimal `/usr/bin:/bin:/usr/sbin:/sbin`)
+/// can resolve Homebrew, nvm, Volta, mise, asdf, and `.local/bin` tools in
+/// both direct child spawns and `#!/usr/bin/env node` shims.
+#[cfg(not(windows))]
+pub fn ensure_unix_process_path() {
+    let current = std::env::var_os("PATH");
+    if let Some(augmented) = effective_unix_path_env() {
+        if current.as_deref() != Some(augmented.as_os_str()) {
+            std::env::set_var("PATH", augmented);
+        }
+    }
+}
+
 pub fn get_cli_tools_env_allowlist() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
     let mut vars = Vec::new();
     #[cfg(windows)]
@@ -400,13 +414,16 @@ pub fn resolve_npm_path() -> Result<PathBuf, String> {
 
 pub async fn query_node_version(path: &Path) -> Result<(String, u32), String> {
     let runner = ProcessRunner::new();
+    let env_allowlist = get_cli_tools_env_allowlist();
     let res = runner
-        .run(
+        .run_with_stdin_in_environment(
             &path.to_string_lossy(),
             &["-v".to_string()],
             None,
+            None,
             Duration::from_secs(5),
             None,
+            &env_allowlist,
         )
         .await?;
 
@@ -427,13 +444,16 @@ pub async fn query_node_version(path: &Path) -> Result<(String, u32), String> {
 
 pub async fn query_npm_version(path: &Path) -> Result<String, String> {
     let runner = ProcessRunner::new();
+    let env_allowlist = get_npm_env_allowlist();
     let res = runner
-        .run(
+        .run_with_stdin_in_environment(
             &path.to_string_lossy(),
             &["-v".to_string()],
             None,
+            None,
             Duration::from_secs(5),
             None,
+            &env_allowlist,
         )
         .await?;
 

@@ -2699,10 +2699,137 @@ pub(crate) fn read_windows_registry_env_var(_var_name: &str) -> Option<String> {
     None
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) const MACOS_API_KEY_KEYCHAIN_SERVICE: &str =
+    "com.soheidon.poverello-coding-tools.api-keys";
+
+#[cfg(target_os = "macos")]
+fn escape_macos_security_token(raw: &str) -> String {
+    let mut escaped = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch == '\\' || ch == '"' {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    escaped
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn build_macos_keychain_add_stdin(
+    service: &str,
+    account: &str,
+    value: &str,
+) -> Result<String, String> {
+    if service.trim().is_empty() || account.trim().is_empty() {
+        return Err("Keychain service and account name cannot be empty.".to_string());
+    }
+    if value.is_empty() {
+        return Err("API key cannot be empty.".to_string());
+    }
+    if value.chars().any(|c| c == '\r' || c == '\n' || c == '\0')
+        || account.chars().any(|c| c == '\r' || c == '\n' || c == '\0')
+        || service.chars().any(|c| c == '\r' || c == '\n' || c == '\0')
+    {
+        return Err("Keychain fields cannot contain newline or NUL characters.".to_string());
+    }
+    Ok(format!(
+        "add-generic-password -U -s \"{}\" -a \"{}\" -w \"{}\"\n",
+        escape_macos_security_token(service),
+        escape_macos_security_token(account),
+        escape_macos_security_token(value),
+    ))
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn persist_macos_keychain_env_var_in_service(
+    service: &str,
+    var_name: &str,
+    value: &str,
+) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let stdin_script = build_macos_keychain_add_stdin(service, var_name, value)?;
+    let mut child = Command::new("/usr/bin/security")
+        .arg("-i")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to invoke macOS Keychain tool: {e}"))?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(stdin_script.as_bytes())
+            .map_err(|e| format!("Failed to send API key to macOS Keychain tool: {e}"))?;
+    }
+
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("Failed waiting for macOS Keychain tool: {e}"))?;
+    if !output.status.success() {
+        let code = output
+            .status
+            .code()
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| "unknown".to_string());
+        return Err(format!(
+            "Failed to save API key to macOS Keychain (exit code {code})."
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn persist_macos_keychain_env_var(var_name: &str, value: &str) -> Result<(), String> {
+    persist_macos_keychain_env_var_in_service(MACOS_API_KEY_KEYCHAIN_SERVICE, var_name, value)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn read_macos_keychain_env_var_in_service(
+    service: &str,
+    var_name: &str,
+) -> Option<String> {
+    let trimmed_name = var_name.trim();
+    if service.trim().is_empty() || trimmed_name.is_empty() {
+        return None;
+    }
+    let output = std::process::Command::new("/usr/bin/security")
+        .args([
+            "find-generic-password",
+            "-s",
+            service,
+            "-a",
+            trimmed_name,
+            "-w",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let val = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if val.is_empty() {
+        None
+    } else {
+        Some(val)
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn read_macos_keychain_env_var(var_name: &str) -> Option<String> {
+    read_macos_keychain_env_var_in_service(MACOS_API_KEY_KEYCHAIN_SERVICE, var_name)
+}
+
 /// Resolves an API key environment variable with precedence:
 /// 1. Process environment (`std::env::var`)
 /// 2. Windows Registry fallback (User HKCU\Environment, then System HKLM)
-/// If resolved from registry, sets it in current process environment (`std::env::set_var`)
+/// 3. macOS Keychain fallback (service `com.soheidon.poverello-coding-tools.api-keys`)
+/// If resolved from registry or Keychain, sets it in current process environment (`std::env::set_var`)
 /// so subsequent lookups find it immediately.
 pub(crate) fn resolve_api_key_env_var(var_name: &str) -> Option<String> {
     if var_name.trim().is_empty() {
@@ -2719,6 +2846,17 @@ pub(crate) fn resolve_api_key_env_var(var_name: &str) -> Option<String> {
     #[cfg(windows)]
     {
         if let Some(val) = read_windows_registry_env_var(var_name) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                std::env::set_var(var_name, trimmed);
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(val) = read_macos_keychain_env_var(var_name) {
             let trimmed = val.trim();
             if !trimmed.is_empty() {
                 std::env::set_var(var_name, trimmed);
@@ -8171,7 +8309,7 @@ fn select_plan_file_dialog(
             return Err("Selected file must have a .md extension".to_string());
         }
 
-        let enclosing_repo = plan_manager::find_enclosing_repo_root(&path)?;
+        let enclosing_repo = plan_manager::find_enclosing_repo_or_workspace_root(&path)?;
         let canonical_repo = enclosing_repo
             .canonicalize()
             .map_err(|e| format!("Cannot canonicalize repo root: {e}"))?;
@@ -12244,25 +12382,40 @@ fn read_latest_log() -> Result<LogFile, String> {
 // Command 6: Open logs folder in Explorer
 // ---------------------------------------------------------------------------
 
+fn spawn_os_open(target: &std::ffi::OsStr) -> std::io::Result<std::process::Child> {
+    #[cfg(target_os = "windows")]
+    let mut cmd = std::process::Command::new("explorer");
+    #[cfg(target_os = "macos")]
+    let mut cmd = std::process::Command::new("open");
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let mut cmd = std::process::Command::new("xdg-open");
+    cmd.arg(target).spawn()
+}
+
 #[tauri::command]
 fn open_logs_folder() -> Result<(), String> {
     let dir = log_dir();
     if !dir.exists() {
         std::fs::create_dir_all(&dir).map_err(|e| format!("Cannot create log dir: {}", e))?;
     }
-    std::process::Command::new("explorer")
-        .arg(&dir)
-        .spawn()
-        .map_err(|e| format!("Cannot open folder: {}", e))?;
+    spawn_os_open(dir.as_os_str()).map_err(|e| format!("Cannot open folder: {}", e))?;
     Ok(())
 }
 
 // ---------------------------------------------------------------------------
-// Command 7: Open any path in Explorer
+// Command 7: Open any path in OS file manager
 // ---------------------------------------------------------------------------
 
 fn expand_env_vars(path: &str) -> String {
     let mut result = path.to_string();
+    #[cfg(not(windows))]
+    {
+        if let Some(rest) = result.strip_prefix("~/") {
+            if let Ok(home) = std::env::var("HOME") {
+                result = format!("{}/{}", home.trim_end_matches('/'), rest);
+            }
+        }
+    }
     let mut start = 0;
     while let Some(pct) = result[start..].find('%') {
         let abs = start + pct;
@@ -12284,9 +12437,7 @@ fn expand_env_vars(path: &str) -> String {
 #[tauri::command]
 fn open_path(path: String) -> Result<(), String> {
     let resolved = expand_env_vars(&path);
-    std::process::Command::new("explorer")
-        .arg(&resolved)
-        .spawn()
+    spawn_os_open(std::ffi::OsStr::new(&resolved))
         .map_err(|e| format!("Cannot open path: {}", e))?;
     Ok(())
 }
@@ -13040,6 +13191,9 @@ pub fn is_mcp_server_mode(args: &[String]) -> bool {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(not(windows))]
+    cli_tools::ensure_unix_process_path();
+
     // Initialize config (migration, seeding, normalization) before anything reads it
     if let Err(error) = ensure_config_initialized() {
         eprintln!("[anthro-bridge] FATAL: Configuration initialization failed: {error}");
@@ -24185,6 +24339,25 @@ mod tests {
         );
         std::env::remove_var(test_var);
         assert_eq!(resolve_api_key_env_var(test_var), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn test_build_macos_keychain_add_stdin_escapes_and_rejects_control_chars() {
+        let script = build_macos_keychain_add_stdin(
+            MACOS_API_KEY_KEYCHAIN_SERVICE,
+            "DEEPSEEK_API_KEY",
+            "sk-\"quote\"\\slash",
+        )
+        .unwrap();
+        assert_eq!(
+            script,
+            "add-generic-password -U -s \"com.soheidon.poverello-coding-tools.api-keys\" -a \"DEEPSEEK_API_KEY\" -w \"sk-\\\"quote\\\"\\\\slash\"\n"
+        );
+        assert!(build_macos_keychain_add_stdin("svc", "KEY", "").is_err());
+        assert!(build_macos_keychain_add_stdin("svc", "KEY", "line1\nline2").is_err());
+        assert!(build_macos_keychain_add_stdin("svc", "KEY", "a\0b").is_err());
+        assert!(build_macos_keychain_add_stdin("svc", "KEY\nBAD", "sk-ok").is_err());
     }
 
     #[cfg(windows)]

@@ -106,6 +106,34 @@ where
     classify_credential_read_result(success, credential, last_error, ERROR_NOT_FOUND, free)
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn query_macos_antigravity_token_presence_at(
+    home_dir: Option<&Path>,
+) -> AntigravityStoredCredentialStatus {
+    let Some(home) = home_dir else {
+        return AntigravityStoredCredentialStatus::Unknown;
+    };
+    let token_path = home
+        .join(".gemini")
+        .join("antigravity-cli")
+        .join("antigravity-oauth-token");
+    match std::fs::symlink_metadata(&token_path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                AntigravityStoredCredentialStatus::Unknown
+            } else if meta.len() > 0 {
+                AntigravityStoredCredentialStatus::Present
+            } else {
+                AntigravityStoredCredentialStatus::NotFound
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            AntigravityStoredCredentialStatus::NotFound
+        }
+        Err(_) => AntigravityStoredCredentialStatus::Unknown,
+    }
+}
+
 pub fn query_antigravity_stored_credential_presence() -> AntigravityStoredCredentialStatus {
     #[cfg(windows)]
     {
@@ -132,7 +160,13 @@ pub fn query_antigravity_stored_credential_presence() -> AntigravityStoredCreden
         );
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        return query_macos_antigravity_token_presence_at(home.as_deref());
+    }
+
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         AntigravityStoredCredentialStatus::Unknown
     }
@@ -358,26 +392,51 @@ pub fn prepare_antigravity_cli_auth_launch(
 }
 
 pub(super) fn spawn_antigravity_cli_auth_with_plan(plan: AntigravityCliAuthLaunchPlan) -> Result<(), String> {
-    let mut cmd = std::process::Command::new(&plan.exe_path);
-    cmd.current_dir(&plan.working_dir);
-    #[cfg(windows)]
+    #[cfg(target_os = "macos")]
     {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(plan.creation_flags);
+        let exe_str = plan.exe_path.to_string_lossy();
+        let script = super::codex_dsh::build_macos_terminal_auth_script(
+            &plan.working_dir,
+            &exe_str,
+            &[],
+        )?;
+        let status = std::process::Command::new("osascript")
+            .arg("-e")
+            .arg(&script)
+            .status()
+            .map_err(|e| format!("Failed to open Terminal.app for Antigravity CLI: {e}"))?;
+        if !status.success() {
+            let _ = std::fs::remove_dir_all(&plan.working_dir);
+            return Err(format!(
+                "Failed to open Terminal.app for Antigravity CLI (osascript exited with {status})."
+            ));
+        }
+        return Ok(());
     }
 
-    match cmd.spawn() {
-        Ok(mut child) => {
-            let working_dir = plan.working_dir;
-            std::thread::spawn(move || {
-                let _ = child.wait();
-                let _ = std::fs::remove_dir_all(&working_dir);
-            });
-            Ok(())
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut cmd = std::process::Command::new(&plan.exe_path);
+        cmd.current_dir(&plan.working_dir);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(plan.creation_flags);
         }
-        Err(e) => {
-            let _ = std::fs::remove_dir_all(&plan.working_dir);
-            Err(format!("Failed to launch Antigravity CLI console: {e}"))
+
+        match cmd.spawn() {
+            Ok(mut child) => {
+                let working_dir = plan.working_dir;
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                    let _ = std::fs::remove_dir_all(&working_dir);
+                });
+                Ok(())
+            }
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&plan.working_dir);
+                Err(format!("Failed to launch Antigravity CLI console: {e}"))
+            }
         }
     }
 }
@@ -1952,7 +2011,7 @@ pub async fn check_antigravity_cli_latest_version() -> AntigravityCliPreflightSt
         },
     )
     .await;
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if !status.auth_check_supported && status.is_dev_channel && status.installed {
         apply_windows_stored_credential_auth_status_with(
             &mut status,
@@ -2008,7 +2067,7 @@ pub async fn get_antigravity_cli_status(refresh: Option<bool>) -> AntigravityCli
         },
     )
     .await;
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if !go_gate.enabled && status.is_dev_channel && status.installed {
         apply_windows_stored_credential_auth_status_with(
             &mut status,

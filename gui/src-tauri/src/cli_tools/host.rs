@@ -28,6 +28,11 @@ pub(super) fn resolve_api_key_env_var(name: &str) -> Option<String> {
     crate::resolve_api_key_env_var(name)
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn persist_macos_keychain_env_var(name: &str, value: &str) -> Result<(), String> {
+    crate::persist_macos_keychain_env_var(name, value)
+}
+
 pub(super) fn redact_secrets(text: &str) -> String {
     crate::orchestrator::secrets::SecretRedactor::new().redact_secrets(text)
 }

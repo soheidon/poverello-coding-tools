@@ -1043,7 +1043,7 @@ pub fn resolve_project_context_for_plan_at(
         ));
     }
 
-    let repo_root = crate::plan_manager::find_enclosing_repo_root(&selected_plan)?
+    let repo_root = crate::plan_manager::find_enclosing_repo_or_workspace_root(&selected_plan)?
         .canonicalize()
         .map_err(|e| format!("Cannot canonicalize selected plan repository: {e}"))?;
     let relative = selected_plan.strip_prefix(&repo_root).map_err(|_| {

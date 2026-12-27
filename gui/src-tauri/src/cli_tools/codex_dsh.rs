@@ -701,13 +701,16 @@ pub(super) async fn request_dsh_auth_status_refresh() {
 
 pub async fn query_cli_version(path: &Path) -> Result<String, String> {
     let runner = ProcessRunner::new();
+    let env_allowlist = get_cli_tools_env_allowlist();
     let res = runner
-        .run(
+        .run_with_stdin_in_environment(
             &path.to_string_lossy(),
             &["--version".to_string()],
             None,
+            None,
             Duration::from_secs(5),
             None,
+            &env_allowlist,
         )
         .await?;
 
@@ -2174,9 +2177,14 @@ fn persist_windows_user_env_var(name: &str, value: &str) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn persist_windows_user_env_var(name: &str, value: &str) -> Result<(), String> {
+    super::host::persist_macos_keychain_env_var(name, value)
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
 fn persist_windows_user_env_var(_name: &str, _value: &str) -> Result<(), String> {
-    Err("Persistent user environment variable storage is supported only on Windows.".to_string())
+    Err("Persistent user environment variable storage is supported only on Windows and macOS.".to_string())
 }
 
 pub fn save_dsh_api_key_with<FPersist, FSetEnv>(
@@ -2339,7 +2347,7 @@ pub fn launch_cli_auth(tool_name: &str) -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
-fn build_macos_terminal_auth_script(
+pub(super) fn build_macos_terminal_auth_script(
     launch_dir: &Path,
     cmd: &str,
     args: &[&str],

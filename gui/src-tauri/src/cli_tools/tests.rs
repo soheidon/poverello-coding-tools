@@ -4471,3 +4471,43 @@ Node.js (LTS)    OpenJS.NodeJS.LTS  24.17.0 winget
         let nvm_pos_20 = resolved.iter().position(|p| p == &nvm_v20).unwrap();
         assert!(nvm_pos_24 < nvm_pos_20);
     }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn test_query_macos_antigravity_token_presence_at() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        assert_eq!(
+            query_macos_antigravity_token_presence_at(None),
+            AntigravityStoredCredentialStatus::Unknown
+        );
+        assert_eq!(
+            query_macos_antigravity_token_presence_at(Some(home)),
+            AntigravityStoredCredentialStatus::NotFound
+        );
+
+        let token_dir = home.join(".gemini").join("antigravity-cli");
+        std::fs::create_dir_all(&token_dir).unwrap();
+        let token_path = token_dir.join("antigravity-oauth-token");
+
+        std::fs::write(&token_path, b"").unwrap();
+        assert_eq!(
+            query_macos_antigravity_token_presence_at(Some(home)),
+            AntigravityStoredCredentialStatus::NotFound
+        );
+
+        std::fs::write(&token_path, b"placeholder").unwrap();
+        assert_eq!(
+            query_macos_antigravity_token_presence_at(Some(home)),
+            AntigravityStoredCredentialStatus::Present
+        );
+
+        std::fs::remove_file(&token_path).unwrap();
+        let target = dir.path().join("other");
+        std::fs::write(&target, b"placeholder").unwrap();
+        std::os::unix::fs::symlink(&target, &token_path).unwrap();
+        assert_eq!(
+            query_macos_antigravity_token_presence_at(Some(home)),
+            AntigravityStoredCredentialStatus::Unknown
+        );
+    }

@@ -35,7 +35,7 @@ pub struct GlobalRuleItemInfo {
 }
 
 fn is_removal_supported() -> bool {
-    cfg!(windows)
+    cfg!(any(windows, unix))
 }
 
 fn resolve_rule(id: &str) -> Result<(&'static str, &'static str, &'static str), String> {
@@ -394,7 +394,57 @@ where
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+fn delete_verified_template_file(path: &Path, expected_template: &str) -> Result<(), String> {
+    use std::io::Read;
+    use std::os::unix::fs::MetadataExt;
+
+    ensure_no_reparse(path)?;
+    let before = std::fs::symlink_metadata(path)
+        .map_err(|e| format!("Failed to inspect rule file metadata: {e}"))?;
+    if before.file_type().is_symlink() || !before.is_file() {
+        return Err("Refusing to remove non-regular or symlink rule file".to_string());
+    }
+
+    let mut file = std::fs::File::open(path)
+        .map_err(|e| format!("Failed to open rule file for verification: {e}"))?;
+    let opened = file
+        .metadata()
+        .map_err(|e| format!("Failed to inspect opened rule file: {e}"))?;
+    if opened.dev() != before.dev() || opened.ino() != before.ino() {
+        return Err("Rule file identity changed before verification; refusing removal".to_string());
+    }
+
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf)
+        .map_err(|e| format!("Failed to read rule file for verification: {e}"))?;
+    let actual_digest = digest_bytes(&buf);
+    let expected_digest = digest_bytes(expected_template.as_bytes());
+    if actual_digest != expected_digest {
+        return Err(
+            "Rule file content differs from standard template; refusing to remove".to_string(),
+        );
+    }
+
+    ensure_no_reparse(path)?;
+    let recheck = std::fs::symlink_metadata(path)
+        .map_err(|e| format!("Failed to re-verify rule file metadata: {e}"))?;
+    if recheck.file_type().is_symlink()
+        || !recheck.is_file()
+        || recheck.dev() != opened.dev()
+        || recheck.ino() != opened.ino()
+    {
+        return Err("Rule file identity changed immediately before removal".to_string());
+    }
+
+    std::fs::remove_file(path).map_err(|e| format!("Failed to remove rule file: {e}"))?;
+    if path.exists() {
+        return Err("Rule file still exists after deletion".to_string());
+    }
+    Ok(())
+}
+
+#[cfg(all(not(windows), not(unix)))]
 fn delete_verified_template_file(_path: &Path, _expected_template: &str) -> Result<(), String> {
     Err("Verified-handle deletion is not supported on this platform; removal disabled".to_string())
 }
@@ -462,6 +512,25 @@ mod tests {
         // Idempotent remove returns NotInstalled
         let removed2 = remove_global_rule_at(temp.path(), "codex_cli").unwrap();
         assert_eq!(removed2.status, GlobalRuleTemplateStatus::NotInstalled);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_install_and_remove_lifecycle_canonical_dir() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        let installed = install_global_rule_at(&dir, "codex_cli").unwrap();
+        assert_eq!(installed.status, GlobalRuleTemplateStatus::Installed);
+        assert!(installed.can_remove);
+
+        let removed = remove_global_rule_at(&dir, "codex_cli").unwrap();
+        assert_eq!(removed.status, GlobalRuleTemplateStatus::NotInstalled);
+        assert!(!dir.join("codex-cli.md").exists());
+
+        // Modified file must be refused
+        std::fs::write(dir.join("codex-cli.md"), b"user modified").unwrap();
+        assert!(remove_global_rule_at(&dir, "codex_cli").is_err());
+        assert!(dir.join("codex-cli.md").exists());
     }
 
     #[test]
